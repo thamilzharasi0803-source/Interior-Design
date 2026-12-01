@@ -1,31 +1,36 @@
 import { defineConfig } from 'vite'
 import react from '@vitejs/plugin-react'
-import basicSsl from '@vitejs/plugin-basic-ssl'
 
-// https://vite.dev/config/
-export default defineConfig({
+const isDev = process.env.NODE_ENV !== 'production';
+
+// In development we load basicSsl to enable HTTPS so getUserMedia works on mobile.
+// In production (Vercel build) we skip it — Vercel serves over HTTPS natively.
+const devPlugins = async () => {
+  if (!isDev) return [];
+  const { default: basicSsl } = await import('@vitejs/plugin-basic-ssl');
+  return [basicSsl()];
+};
+
+export default defineConfig(async () => ({
   plugins: [
     react(),
-    basicSsl(), // Self-signed HTTPS cert — required for getUserMedia on mobile devices
+    ...(await devPlugins()),
   ],
   server: {
     port: 5173,
-    host: '0.0.0.0', // Listen on all network interfaces so phone can connect
-    https: true,
+    host: '0.0.0.0',
+    https: isDev,
     proxy: {
-      // Proxy /api requests to the backend so the frontend never makes
-      // cross-protocol (mixed-content) requests — both sides stay HTTPS
       '/api': {
         target: 'http://localhost:5000',
         changeOrigin: true,
         secure: false,
       },
-      // Proxy Socket.io signaling through Vite so mobile→backend works over HTTPS
       '/socket.io': {
         target: 'http://localhost:5000',
         changeOrigin: true,
         secure: false,
-        ws: true, // forward WebSocket upgrades
+        ws: true,
       },
     },
   },
@@ -35,9 +40,9 @@ export default defineConfig({
         manualChunks: {
           'vendor-three': ['three'],
           'vendor-react': ['react', 'react-dom', 'react-router-dom'],
-          'vendor-icons': ['lucide-react']
-        }
-      }
-    }
-  }
-})
+          'vendor-icons': ['lucide-react'],
+        },
+      },
+    },
+  },
+}));
