@@ -11,9 +11,9 @@ import {
   Box, 
   Eye,
   Sliders,
-  Calendar
+  Calendar,
+  Camera,
 } from 'lucide-react';
-import { useAuth } from '../context/AuthContext';
 import { useDesign } from '../context/DesignContext';
 import { FURNITURE_CATEGORIES } from '../data/furnitureData';
 import { FurnitureCard } from '../components/furniture/FurnitureCard';
@@ -21,7 +21,6 @@ import { CategoryCard } from '../components/furniture/CategoryCard';
 import { ProductViewer } from '../components/furniture/ProductViewer';
 
 export const DashboardPage = () => {
-  const { user } = useAuth();
   const { savedDesigns, loadingDesigns, loadDesign, createNewDesign, recentlyViewed } = useDesign();
   const navigate = useNavigate();
   const [selected3DFurniture, setSelected3DFurniture] = useState(null);
@@ -49,11 +48,11 @@ export const DashboardPage = () => {
             </div>
 
             <h1 className="font-serif text-3xl sm:text-4xl font-bold text-charcoal">
-              Welcome, {user?.name || 'Architect'}
+              Welcome to AR Interior Designer
             </h1>
 
             <p className="text-sm sm:text-base text-charcoal-muted leading-relaxed">
-              Continue refining your Scandinavian room layouts, adjust room dimensions, or preview furniture in AR when a valid model and compatible device are available.
+              Design Scandinavian room layouts in 2D and 3D, place furniture, and stream your live mobile camera for real-time AR overlays.
             </p>
 
             <div className="flex flex-wrap items-center gap-3 pt-2">
@@ -67,11 +66,19 @@ export const DashboardPage = () => {
               </button>
 
               <Link
+                to="/designer"
+                className="px-6 py-3 bg-olive-500 hover:bg-olive-600 text-white rounded-full text-xs sm:text-sm font-semibold transition-all flex items-center space-x-2 shadow-sm"
+              >
+                <Camera className="w-4 h-4" />
+                <span>AR Live Camera</span>
+              </Link>
+
+              <Link
                 to="/designs"
                 className="px-6 py-3 bg-white hover:bg-beige-100 border border-beige-300 text-charcoal rounded-full text-xs sm:text-sm font-semibold transition-all flex items-center space-x-2"
               >
                 <FolderHeart className="w-4 h-4 text-olive-700" />
-                <span>View All Saved Designs ({savedDesigns.length})</span>
+                <span>Saved Designs ({savedDesigns.length})</span>
               </Link>
             </div>
           </div>

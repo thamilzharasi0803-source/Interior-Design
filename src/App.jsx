@@ -2,10 +2,6 @@ import React from 'react';
 import { Routes, Route, useLocation } from 'react-router-dom';
 import { Navbar } from './components/common/Navbar';
 import { Footer } from './components/common/Footer';
-import { ProtectedRoute } from './components/common/ProtectedRoute';
-import { LandingPage } from './pages/LandingPage';
-import { LoginPage } from './pages/LoginPage';
-import { RegisterPage } from './pages/RegisterPage';
 import { DashboardPage } from './pages/DashboardPage';
 import { CataloguePage } from './pages/CataloguePage';
 import { FurnitureDetailsPage } from './pages/FurnitureDetailsPage';
@@ -16,9 +12,9 @@ import { MobileCameraPage } from './pages/MobileCameraPage';
 export const App = () => {
   const location = useLocation();
   const isDesignerPage = location.pathname.startsWith('/designer');
-  // Mobile AR page is full-bleed — no navbar or footer
-  const isMobileARPage = location.pathname.startsWith('/ar-mobile');
+  const isMobileARPage  = location.pathname.startsWith('/ar-mobile');
 
+  // Mobile AR page is full-bleed — no navbar or footer
   if (isMobileARPage) {
     return (
       <Routes>
@@ -33,37 +29,17 @@ export const App = () => {
 
       <main className="flex-1">
         <Routes>
-          <Route path="/" element={<LandingPage />} />
-          <Route path="/login" element={<LoginPage />} />
-          <Route path="/register" element={<RegisterPage />} />
+          <Route path="/"          element={<DashboardPage />} />
+          <Route path="/dashboard" element={<DashboardPage />} />
           <Route path="/catalogue" element={<CataloguePage />} />
           <Route path="/furniture/:id" element={<FurnitureDetailsPage />} />
-          <Route path="/designer" element={<RoomDesignerPage />} />
-          
-          {/* Protected Routes */}
-          <Route
-            path="/dashboard"
-            element={
-              <ProtectedRoute>
-                <DashboardPage />
-              </ProtectedRoute>
-            }
-          />
-          <Route
-            path="/designs"
-            element={
-              <ProtectedRoute>
-                <MyDesignsPage />
-              </ProtectedRoute>
-            }
-          />
-
-          {/* Fallback route */}
-          <Route path="*" element={<LandingPage />} />
+          <Route path="/designer"  element={<RoomDesignerPage />} />
+          <Route path="/designs"   element={<MyDesignsPage />} />
+          {/* Fallback */}
+          <Route path="*" element={<DashboardPage />} />
         </Routes>
       </main>
 
-      {/* Footer displayed on all pages except the full-bleed designer studio */}
       {!isDesignerPage && <Footer />}
     </div>
   );
