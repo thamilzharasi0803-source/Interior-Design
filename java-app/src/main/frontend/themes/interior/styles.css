@@ -1,0 +1,126 @@
+:root {
+  --lumo-base-color: #f7f5f0;
+  --lumo-primary-color: #879078;
+  --lumo-primary-text-color: #252522;
+  --lumo-body-text-color: #252522;
+  --lumo-secondary-text-color: #66655f;
+  --lumo-contrast-5pct: #eae5dc;
+  --studio-ivory: #f7f5f0;
+  --studio-beige: #eae5dc;
+  --studio-charcoal: #252522;
+  --studio-olive: #879078;
+}
+
+body {
+  background: var(--studio-ivory);
+  color: var(--studio-charcoal);
+  font-family: Inter, "Segoe UI", sans-serif;
+}
+
+.studio-shell {
+  min-height: 100vh;
+}
+
+.studio-home {
+  box-sizing: border-box;
+  max-width: 76rem;
+  margin: 0 auto;
+  padding: clamp(2rem, 6vw, 5rem);
+}
+
+.studio-home h1 {
+  max-width: 48rem;
+  color: var(--studio-charcoal);
+  font-family: Georgia, "Times New Roman", serif;
+  font-size: clamp(2.5rem, 6vw, 4.5rem);
+  line-height: 1.08;
+}
+
+.auth-card {
+  box-sizing: border-box;
+  max-width: 32rem;
+  margin: clamp(2rem, 8vh, 5rem) auto;
+  padding: clamp(1.5rem, 5vw, 3rem);
+  border: 1px solid var(--studio-beige);
+  border-radius: 1.5rem;
+  background: #fff;
+  box-shadow: 0 16px 48px rgb(37 37 34 / 8%);
+}
+
+.catalogue-view {
+  box-sizing: border-box;
+  max-width: 90rem;
+  margin: 0 auto;
+  color: var(--studio-charcoal);
+}
+
+.catalogue-view h1,
+.furniture-detail h1 {
+  color: var(--studio-charcoal);
+  font-family: Georgia, "Times New Roman", serif;
+}
+
+.catalogue-filters {
+  flex-wrap: wrap;
+  align-items: end;
+  padding: 1rem;
+  border: 1px solid var(--studio-beige);
+  border-radius: 1rem;
+  background: #fff;
+}
+
+.catalogue-grid {
+  overflow: hidden;
+  border: 1px solid var(--studio-beige);
+  border-radius: 1rem;
+  background: #fff;
+}
+
+.catalogue-thumb {
+  width: 4rem;
+  height: 4rem;
+  object-fit: cover;
+  border-radius: 0.5rem;
+  background: var(--studio-beige);
+}
+
+.furniture-detail {
+  box-sizing: border-box;
+  max-width: 90rem;
+  margin: 0 auto;
+}
+
+.furniture-detail-layout {
+  flex-wrap: wrap;
+  gap: clamp(1.5rem, 5vw, 4rem);
+  padding: clamp(1rem, 4vw, 3rem);
+  border: 1px solid var(--studio-beige);
+  border-radius: 1.5rem;
+  background: #fff;
+}
+
+.furniture-detail-image {
+  width: min(100%, 36rem);
+  max-height: 36rem;
+  object-fit: contain;
+  background: var(--studio-beige);
+  border-radius: 1rem;
+}
+
+.colour-chip {
+  padding: 0.3rem 0.65rem;
+  border: 1px solid rgb(37 37 34 / 20%);
+  border-radius: 999px;
+  color: var(--studio-charcoal);
+  font-size: 0.8rem;
+}
+
+@media (max-width: 48rem) {
+  .catalogue-view {
+    padding: 1rem;
+  }
+
+  .catalogue-filters > * {
+    width: 100% !important;
+  }
+}

@@ -1,0 +1,9 @@
+/target/
+/node_modules/
+/frontend/generated/
+/frontend/node_modules/
+/data/
+*.db
+*.db-shm
+*.db-wal
+.env
