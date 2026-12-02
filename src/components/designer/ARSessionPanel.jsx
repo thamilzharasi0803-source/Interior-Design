@@ -6,6 +6,10 @@
  *   - A QR code the user scans with their phone
  *   - Instructions
  *   - A "Start AR View" button that launches ARLiveFeedView
+ *
+ * URL strategy:
+ *   - On localhost    → fetch LAN IP from /api/local-ip (dev backend)
+ *   - On Vercel/prod  → use window.location.origin directly (same domain, HTTPS)
  */
 
 import React, { useState, useEffect } from 'react';
@@ -20,35 +24,34 @@ export const ARSessionPanel = ({ onStart, onClose }) => {
   const [mobileUrl, setMobileUrl] = useState('');
 
   useEffect(() => {
-    // Try to get backend URL from localStorage first (set by previous QR generation)
-    // Then try VITE_BACKEND_URL, fallback to http://localhost:5000
-    const backendUrl = localStorage.getItem('ar_backend_url') || 
-                       import.meta.env.VITE_BACKEND_URL || 
-                       'http://localhost:5000';
-    localStorage.setItem('ar_backend_url', backendUrl);
-
     const { protocol, hostname, port } = window.location;
     const isLocalhost = hostname === 'localhost' || hostname === '127.0.0.1';
 
     if (!isLocalhost) {
-      // Already accessed via LAN IP — use it directly
-      setMobileUrl(`${protocol}//${hostname}:${port}/ar-mobile?session=${sessionId}`);
+      // On Vercel (or any public host): use the same origin.
+      // The mobile page is served at the same domain, full HTTPS — no IP needed.
+      const origin = window.location.origin;
+      setMobileUrl(`${origin}/ar-mobile?session=${sessionId}`);
       return;
     }
 
-    // Fetch LAN IP from backend
+    // Local dev: fetch LAN IP from backend so the phone (different device) can reach it
+    const backendUrl = import.meta.env.VITE_BACKEND_URL || 'http://localhost:5000';
     fetch(`${backendUrl}/api/local-ip`)
       .then((r) => r.json())
       .then((data) => {
         const ip = data.ip;
+        const portStr = port ? `:${port}` : '';
         if (ip && ip !== '127.0.0.1') {
-          setMobileUrl(`${protocol}//${ip}:${port}/ar-mobile?session=${sessionId}`);
+          setMobileUrl(`${protocol}//${ip}${portStr}/ar-mobile?session=${sessionId}`);
         } else {
-          setMobileUrl(`${protocol}//${hostname}:${port}/ar-mobile?session=${sessionId}`);
+          setMobileUrl(`${protocol}//${hostname}${portStr}/ar-mobile?session=${sessionId}`);
         }
       })
       .catch(() => {
-        setMobileUrl(`${protocol}//${hostname}:${port}/ar-mobile?session=${sessionId}`);
+        // Fallback: use whatever hostname the page loaded on
+        const portStr = port ? `:${port}` : '';
+        setMobileUrl(`${protocol}//${hostname}${portStr}/ar-mobile?session=${sessionId}`);
       });
   }, [sessionId]);
 
@@ -102,7 +105,7 @@ export const ARSessionPanel = ({ onStart, onClose }) => {
             </span>
           </div>
 
-          {/* Mobile URL (small, copyable) */}
+          {/* Mobile URL */}
           <p className="text-[10px] text-charcoal-muted text-center break-all px-2 font-mono">
             {mobileUrl}
           </p>
