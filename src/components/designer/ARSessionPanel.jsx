@@ -36,6 +36,7 @@ export const ARSessionPanel = ({ onStart, onClose }) => {
     }
 
     // Local dev: fetch LAN IP from backend so the phone (different device) can reach it
+    // Always use https:// — getUserMedia requires a secure context on mobile
     const backendUrl = import.meta.env.VITE_BACKEND_URL || 'http://localhost:5000';
     fetch(`${backendUrl}/api/local-ip`)
       .then((r) => r.json())
@@ -43,15 +44,15 @@ export const ARSessionPanel = ({ onStart, onClose }) => {
         const ip = data.ip;
         const portStr = port ? `:${port}` : '';
         if (ip && ip !== '127.0.0.1') {
-          setMobileUrl(`${protocol}//${ip}${portStr}/ar-mobile?session=${sessionId}`);
+          setMobileUrl(`https://${ip}${portStr}/ar-mobile?session=${sessionId}`);
         } else {
-          setMobileUrl(`${protocol}//${hostname}${portStr}/ar-mobile?session=${sessionId}`);
+          setMobileUrl(`https://${hostname}${portStr}/ar-mobile?session=${sessionId}`);
         }
       })
       .catch(() => {
-        // Fallback: use whatever hostname the page loaded on
+        // Fallback: use whatever hostname the page loaded on, force https
         const portStr = port ? `:${port}` : '';
-        setMobileUrl(`${protocol}//${hostname}${portStr}/ar-mobile?session=${sessionId}`);
+        setMobileUrl(`https://${hostname}${portStr}/ar-mobile?session=${sessionId}`);
       });
   }, [sessionId]);
 

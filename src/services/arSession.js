@@ -24,6 +24,13 @@ function getSignalUrl(sessionId, role) {
     return `${wsBase}/api/signal?sessionId=${sessionId}&role=${role}`;
   }
 
+  // Production: use Render backend URL if set, otherwise same host
+  const renderBackend = import.meta.env.VITE_BACKEND_URL;
+  if (renderBackend) {
+    const wsBase = renderBackend.replace(/^http/, 'ws');
+    return `${wsBase}/api/signal?sessionId=${sessionId}&role=${role}`;
+  }
+
   const portStr = port ? `:${port}` : '';
   return `${wsProto}//${hostname}${portStr}/api/signal?sessionId=${sessionId}&role=${role}`;
 }

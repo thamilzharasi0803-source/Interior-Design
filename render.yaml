@@ -1,0 +1,25 @@
+services:
+  - type: web
+    name: ar-interior-designer-backend
+    runtime: node
+    rootDir: backend
+    buildCommand: npm install && npx prisma generate
+    startCommand: npm start
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: DATABASE_URL
+        fromDatabase:
+          name: ar-interior-db
+          property: connectionString
+      - key: JWT_SECRET
+        generateValue: true
+      - key: CORS_ORIGIN
+        value: https://interior-design-chi-nine.vercel.app
+    healthCheckPath: /api/health
+
+databases:
+  - name: ar-interior-db
+    plan: free
+    databaseName: ar_interior
+    user: ar_admin
