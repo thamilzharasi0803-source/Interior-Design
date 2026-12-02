@@ -111,11 +111,10 @@ export const ARLiveFeedView = ({ sessionId, onClose }) => {
     camera.lookAt(0, 0, 0);
     cameraRef.current = camera;
 
-    const renderer = new THREE.WebGLRenderer({ canvas, alpha: true, antialias: true });
+    const renderer = new THREE.WebGLRenderer({ canvas, alpha: true, antialias: false });
     renderer.setSize(w, h, false);
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.5));
-    renderer.shadowMap.enabled = true;
-    renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    renderer.setPixelRatio(1);
+    renderer.shadowMap.enabled = false;
     renderer.setClearColor(0x000000, 0);
     rendererRef.current = renderer;
 
@@ -313,11 +312,15 @@ export const ARLiveFeedView = ({ sessionId, onClose }) => {
   // ── Session init ──────────────────────────────────────────────────────────
   useEffect(() => {
     const cleanup = initThree();
+    let prevBlobUrl = null;
 
     // onFrame: mobile sends JPEG blobs → display in <img>
     const onFrame = (blobUrl) => {
       if (imgRef.current) {
         imgRef.current.src = blobUrl;
+        // Revoke previous blob URL after new one is set
+        if (prevBlobUrl) URL.revokeObjectURL(prevBlobUrl);
+        prevBlobUrl = blobUrl;
         if (!frameReady) setFrameReady(true);
       }
     };

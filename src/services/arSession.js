@@ -74,8 +74,6 @@ export function createARSession(role, sessionId, onFrame, onPlacement, onDrag = 
       if (role === 'laptop' && onFrame) {
         const url = URL.createObjectURL(event.data);
         onFrame(url);
-        // Revoke after a short delay so the img has time to paint
-        setTimeout(() => URL.revokeObjectURL(url), 500);
       }
       return;
     }
@@ -118,9 +116,9 @@ export function createARSession(role, sessionId, onFrame, onPlacement, onDrag = 
     localStream = await navigator.mediaDevices.getUserMedia({
       video: {
         facingMode: 'environment',
-        width:  { ideal: 640 },
-        height: { ideal: 480 },
-        frameRate: { ideal: 20, max: 24 },
+        width:  { ideal: 480 },
+        height: { ideal: 360 },
+        frameRate: { ideal: 10, max: 15 },
       },
       audio: false,
     });
@@ -134,18 +132,22 @@ export function createARSession(role, sessionId, onFrame, onPlacement, onDrag = 
 
     // Canvas to extract JPEG frames
     captureCanvas = document.createElement('canvas');
-    captureCanvas.width  = 640;
-    captureCanvas.height = 480;
+    captureCanvas.width  = 480;
+    captureCanvas.height = 360;
     captureCtx = captureCanvas.getContext('2d');
 
-    // Send a JPEG frame ~20 fps
-    const FPS = 20;
+    // Send a JPEG frame ~10 fps — good balance for Render free tier WebSocket
+    const FPS = 10;
+    let sending = false; // backpressure: don't send until previous frame is delivered
     captureTimer = setInterval(() => {
       if (ws?.readyState !== WebSocket.OPEN) return;
-      captureCtx.drawImage(video, 0, 0, 640, 480);
+      if (sending) return; // skip frame if still sending previous
+      sending = true;
+      captureCtx.drawImage(video, 0, 0, 480, 360);
       captureCanvas.toBlob((blob) => {
         if (blob) sendBinary(blob);
-      }, 'image/jpeg', 0.6); // 0.6 quality — good balance of quality vs size
+        sending = false;
+      }, 'image/jpeg', 0.5); // 0.5 quality — faster transfer on slow connections
     }, 1000 / FPS);
 
     return localStream;
