@@ -80,6 +80,15 @@ export function createARSession(role, sessionId, onRemoteStream, onPlacement, on
     }
   };
 
+  // ── Throttle helper: returns a fn that fires at most once per `ms` ────────
+  function throttle(fn, ms) {
+    let last = 0;
+    return (...args) => {
+      const now = Date.now();
+      if (now - last >= ms) { last = now; fn(...args); }
+    };
+  }
+
   // ── Handle incoming messages ──────────────────────────────────────────────
   const handleMessage = async (type, payload) => {
     if (type === 'peer-joined') {
@@ -164,10 +173,27 @@ export function createARSession(role, sessionId, onRemoteStream, onPlacement, on
     if (role !== 'mobile') throw new Error('startCamera() is for mobile only');
     makePeerConnection();
     localStream = await navigator.mediaDevices.getUserMedia({
-      video: { facingMode: 'environment', width: { ideal: 1280 }, height: { ideal: 720 } },
+      video: {
+        facingMode: 'environment',
+        width:  { ideal: 640 },   // ↓ from 1280 — halves bandwidth & CPU
+        height: { ideal: 480 },   // ↓ from 720
+        frameRate: { ideal: 24, max: 30 }, // cap framerate
+      },
       audio: false,
     });
-    localStream.getTracks().forEach((track) => pc.addTrack(track, localStream));
+    localStream.getTracks().forEach((track) => {
+      const sender = pc.addTrack(track, localStream);
+      // Cap bitrate so the stream doesn't overwhelm the connection
+      if (sender && typeof sender.setParameters === 'function') {
+        try {
+          const params = sender.getParameters();
+          if (!params.encodings || params.encodings.length === 0) params.encodings = [{}];
+          params.encodings[0].maxBitrate = 800_000; // 800 kbps
+          params.encodings[0].maxFramerate = 24;
+          sender.setParameters(params).catch(() => {});
+        } catch (_) {}
+      }
+    });
     return localStream;
   };
 
@@ -184,10 +210,10 @@ export function createARSession(role, sessionId, onRemoteStream, onPlacement, on
     send('ar-placement', { placedItems, roomDimensions });
   };
 
-  // ── sendDrag (either side) ────────────────────────────────────────────────
-  const sendDrag = (instanceId, pos3D) => {
+  // ── sendDrag (either side) — throttled to 30 msgs/sec max ────────────────
+  const sendDrag = throttle((instanceId, pos3D) => {
     send('ar-drag', { instanceId, pos3D });
-  };
+  }, 33); // ~30 fps
 
   // ── close ─────────────────────────────────────────────────────────────────
   const close = () => {

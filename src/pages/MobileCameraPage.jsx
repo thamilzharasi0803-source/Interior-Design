@@ -116,11 +116,11 @@ export const MobileCameraPage = () => {
     camera.lookAt(0, 0, 0);
     cameraRef.current = camera;
 
-    const renderer = new THREE.WebGLRenderer({ canvas, alpha: true, antialias: true });
+    const renderer = new THREE.WebGLRenderer({ canvas, alpha: true, antialias: false }); // antialias off — big GPU save
     renderer.setSize(w, h, false);
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+    renderer.setPixelRatio(1); // force 1x — MASSIVE GPU save on 3x displays
     renderer.setClearColor(0x000000, 0);
-    renderer.shadowMap.enabled = true;
+    renderer.shadowMap.enabled = false; // shadows off on mobile — not needed for AR overlay
     rendererRef.current = renderer;
 
     // Floor plane for raycasting
@@ -131,11 +131,8 @@ export const MobileCameraPage = () => {
     scene.add(floor);
     floorPlaneRef.current = floor;
 
-    scene.add(new THREE.AmbientLight(0xffffff, 1.0));
-    const sun = new THREE.DirectionalLight(0xfff8e7, 2.0);
-    sun.position.set(4, 8, 5); sun.castShadow = true;
-    scene.add(sun);
-    scene.add(new THREE.HemisphereLight(0xfff4e0, 0xd0c8b0, 0.5));
+    scene.add(new THREE.AmbientLight(0xffffff, 1.2)); // single ambient — no directional/hemi on mobile
+    rendererRef.current = renderer; // already set above, but keep ref safe
 
     const animate = () => {
       animFrameRef.current = requestAnimationFrame(animate);

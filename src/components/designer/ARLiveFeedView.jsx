@@ -126,7 +126,7 @@ export const ARLiveFeedView = ({ sessionId, onClose }) => {
 
     const renderer = new THREE.WebGLRenderer({ canvas, alpha: true, antialias: true });
     renderer.setSize(w, h, false);
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.5)); // cap at 1.5x on laptop
     renderer.shadowMap.enabled = true;
     renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     renderer.setClearColor(0x000000, 0);
@@ -218,13 +218,17 @@ export const ARLiveFeedView = ({ sessionId, onClose }) => {
     });
   }, [currentDesign?.placedItems, currentDesign?.roomDimensions]);
 
-  // ── Broadcast placement to mobile on change ───────────────────────────────
+  // ── Broadcast placement to mobile on change — debounced 200ms ───────────
+  // Debounce prevents flooding when multiple items update in quick succession
   useEffect(() => {
     if (!sessionRef.current) return;
-    sessionRef.current.sendPlacement(
-      currentDesign?.placedItems || [],
-      currentDesign?.roomDimensions || null,
-    );
+    const timer = setTimeout(() => {
+      sessionRef.current?.sendPlacement(
+        currentDesign?.placedItems || [],
+        currentDesign?.roomDimensions || null,
+      );
+    }, 200);
+    return () => clearTimeout(timer);
   }, [currentDesign?.placedItems]);
 
   // ── NDC helper ────────────────────────────────────────────────────────────
