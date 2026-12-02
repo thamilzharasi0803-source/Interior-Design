@@ -72,7 +72,9 @@ export const ARLiveFeedView = ({ sessionId, onClose }) => {
   const { displayDesign, updateItems, beginDesignTransaction } = useDesign();
   const currentDesign = displayDesign;
 
-  const imgRef      = useRef(null);   // <img> that shows mobile JPEG frames
+  const imgRef      = useRef(null);   // front <img> always visible
+  const imgBackRef  = useRef(null);   // back <img> loads next frame silently
+  const activeBlobRef = useRef(null); // currently displayed blob URL
   const overlayRef  = useRef(null);   // Three.js canvas
   const containerRef = useRef(null);
   const sceneRef    = useRef(null);
@@ -312,17 +314,22 @@ export const ARLiveFeedView = ({ sessionId, onClose }) => {
   // ── Session init ──────────────────────────────────────────────────────────
   useEffect(() => {
     const cleanup = initThree();
-    let prevBlobUrl = null;
 
-    // onFrame: mobile sends JPEG blobs → display in <img>
+    // Double-buffer: load next frame into back img, swap when ready → no flicker
     const onFrame = (blobUrl) => {
-      if (imgRef.current) {
-        imgRef.current.src = blobUrl;
-        // Revoke previous blob URL after new one is set
-        if (prevBlobUrl) URL.revokeObjectURL(prevBlobUrl);
-        prevBlobUrl = blobUrl;
+      const back = imgBackRef.current;
+      const front = imgRef.current;
+      if (!back || !front) { URL.revokeObjectURL(blobUrl); return; }
+
+      back.onload = () => {
+        // Swap: show back as front
+        front.src = back.src;
+        // Revoke previous blob
+        if (activeBlobRef.current) URL.revokeObjectURL(activeBlobRef.current);
+        activeBlobRef.current = blobUrl;
         if (!frameReady) setFrameReady(true);
-      }
+      };
+      back.src = blobUrl;
     };
 
     const session = createARSession('laptop', sessionId, onFrame, null, handleRemoteDrag);
@@ -355,12 +362,14 @@ export const ARLiveFeedView = ({ sessionId, onClose }) => {
   return (
     <div ref={containerRef} className="relative w-full h-full bg-black overflow-hidden rounded-xl flex items-center justify-center">
 
-      {/* Mobile camera feed — JPEG frames streamed over WebSocket */}
+      {/* Mobile camera feed — double buffered to prevent flicker */}
       <img ref={imgRef}
         alt="Mobile camera"
         className="absolute inset-0 w-full h-full object-cover"
         style={{ display: frameReady ? 'block' : 'none' }}
       />
+      {/* Hidden back buffer — loads next frame silently */}
+      <img ref={imgBackRef} alt="" aria-hidden="true" style={{ display: 'none' }} />
 
       {/* Three.js overlay */}
       <canvas ref={overlayRef}

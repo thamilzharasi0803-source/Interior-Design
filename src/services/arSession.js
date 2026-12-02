@@ -136,8 +136,8 @@ export function createARSession(role, sessionId, onFrame, onPlacement, onDrag = 
     captureCanvas.height = 360;
     captureCtx = captureCanvas.getContext('2d');
 
-    // Send a JPEG frame ~10 fps — good balance for Render free tier WebSocket
-    const FPS = 10;
+    // Send a JPEG frame ~8 fps — steady on Render free tier WebSocket
+    const FPS = 8;
     let sending = false; // backpressure: don't send until previous frame is delivered
     captureTimer = setInterval(() => {
       if (ws?.readyState !== WebSocket.OPEN) return;
@@ -147,7 +147,7 @@ export function createARSession(role, sessionId, onFrame, onPlacement, onDrag = 
       captureCanvas.toBlob((blob) => {
         if (blob) sendBinary(blob);
         sending = false;
-      }, 'image/jpeg', 0.5); // 0.5 quality — faster transfer on slow connections
+      }, 'image/jpeg', 0.4); // 0.4 quality — fast transfer, still readable
     }, 1000 / FPS);
 
     return localStream;
