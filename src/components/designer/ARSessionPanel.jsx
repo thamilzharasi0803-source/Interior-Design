@@ -20,14 +20,13 @@ export const ARSessionPanel = ({ onStart, onClose }) => {
   const [mobileUrl, setMobileUrl] = useState('');
 
   useEffect(() => {
-    // Build the mobile URL using whatever host the laptop browser is currently on.
-    // If the user opened the designer via localhost, swap it for the network IP
-    // by fetching from the backend. The backend fetch uses the same protocol to
-    // avoid mixed-content blocks (backend is HTTP, so we try a workaround).
-    //
-    // Simplest reliable approach: Vite exposes the network IP in the page via
-    // import.meta.env or we can derive it from the backend's local-ip endpoint.
-    // We use a relative fetch so it always matches the current protocol/host.
+    // Try to get backend URL from localStorage first (set by previous QR generation)
+    // Then try VITE_BACKEND_URL, fallback to http://localhost:5000
+    const backendUrl = localStorage.getItem('ar_backend_url') || 
+                       import.meta.env.VITE_BACKEND_URL || 
+                       'http://localhost:5000';
+    localStorage.setItem('ar_backend_url', backendUrl);
+
     const { protocol, hostname, port } = window.location;
     const isLocalhost = hostname === 'localhost' || hostname === '127.0.0.1';
 
@@ -37,10 +36,8 @@ export const ARSessionPanel = ({ onStart, onClose }) => {
       return;
     }
 
-    // Accessed via localhost — fetch the LAN IP from backend using same-protocol URL
-    // The backend also runs HTTPS if needed, but here we proxy through Vite instead:
-    // Use a relative URL so it goes through the same Vite HTTPS server (no mixed content)
-    fetch('/api/local-ip')
+    // Fetch LAN IP from backend
+    fetch(`${backendUrl}/api/local-ip`)
       .then((r) => r.json())
       .then((data) => {
         const ip = data.ip;
