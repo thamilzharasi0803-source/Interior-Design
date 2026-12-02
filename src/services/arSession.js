@@ -24,8 +24,8 @@ function getSignalUrl(sessionId, role) {
     return `${wsBase}/api/signal?sessionId=${sessionId}&role=${role}`;
   }
 
-  // Production: use Render backend URL if set, otherwise same host
-  const renderBackend = import.meta.env.VITE_BACKEND_URL;
+  // Production: use Render backend URL if set, otherwise fallback to known Render URL
+  const renderBackend = import.meta.env.VITE_BACKEND_URL || 'https://interior-design-h9rh.onrender.com';
   if (renderBackend) {
     const wsBase = renderBackend.replace(/^http/, 'ws');
     return `${wsBase}/api/signal?sessionId=${sessionId}&role=${role}`;

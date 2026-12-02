@@ -15,7 +15,7 @@ services:
       - key: JWT_SECRET
         generateValue: true
       - key: CORS_ORIGIN
-        value: https://interior-design-chi-nine.vercel.app
+        value: https://interior-design-g75t5earb-tamilarasi1.vercel.app
     healthCheckPath: /api/health
 
 databases:
