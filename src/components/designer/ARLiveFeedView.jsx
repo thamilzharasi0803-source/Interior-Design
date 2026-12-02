@@ -72,9 +72,8 @@ export const ARLiveFeedView = ({ sessionId, onClose }) => {
   const { displayDesign, updateItems, beginDesignTransaction } = useDesign();
   const currentDesign = displayDesign;
 
-  const imgRef      = useRef(null);   // front <img> always visible
-  const imgBackRef  = useRef(null);   // back <img> loads next frame silently
-  const activeBlobRef = useRef(null); // currently displayed blob URL
+  const feedCanvasRef = useRef(null); // 2D canvas that draws incoming JPEG frames
+  const overlayRef  = useRef(null);   // Three.js canvas
   const overlayRef  = useRef(null);   // Three.js canvas
   const containerRef = useRef(null);
   const sceneRef    = useRef(null);
@@ -315,21 +314,18 @@ export const ARLiveFeedView = ({ sessionId, onClose }) => {
   useEffect(() => {
     const cleanup = initThree();
 
-    // Double-buffer: load next frame into back img, swap when ready → no flicker
-    const onFrame = (blobUrl) => {
-      const back = imgBackRef.current;
-      const front = imgRef.current;
-      if (!back || !front) { URL.revokeObjectURL(blobUrl); return; }
-
-      back.onload = () => {
-        // Swap: show back as front
-        front.src = back.src;
-        // Revoke previous blob
-        if (activeBlobRef.current) URL.revokeObjectURL(activeBlobRef.current);
-        activeBlobRef.current = blobUrl;
+    // Draw incoming JPEG blobs directly onto a 2D canvas — no img tag, no flicker
+    const onFrame = (blob) => {
+      const canvas = feedCanvasRef.current;
+      if (!canvas) return;
+      createImageBitmap(blob).then((bitmap) => {
+        const ctx = canvas.getContext('2d');
+        canvas.width  = bitmap.width;
+        canvas.height = bitmap.height;
+        ctx.drawImage(bitmap, 0, 0);
+        bitmap.close();
         if (!frameReady) setFrameReady(true);
-      };
-      back.src = blobUrl;
+      }).catch(() => {});
     };
 
     const session = createARSession('laptop', sessionId, onFrame, null, handleRemoteDrag);
@@ -362,14 +358,11 @@ export const ARLiveFeedView = ({ sessionId, onClose }) => {
   return (
     <div ref={containerRef} className="relative w-full h-full bg-black overflow-hidden rounded-xl flex items-center justify-center">
 
-      {/* Mobile camera feed — double buffered to prevent flicker */}
-      <img ref={imgRef}
-        alt="Mobile camera"
+      {/* Mobile camera feed — drawn directly onto canvas, no img flicker */}
+      <canvas ref={feedCanvasRef}
         className="absolute inset-0 w-full h-full object-cover"
         style={{ display: frameReady ? 'block' : 'none' }}
       />
-      {/* Hidden back buffer — loads next frame silently */}
-      <img ref={imgBackRef} alt="" aria-hidden="true" style={{ display: 'none' }} />
 
       {/* Three.js overlay */}
       <canvas ref={overlayRef}

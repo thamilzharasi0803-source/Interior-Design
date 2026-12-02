@@ -72,8 +72,8 @@ export function createARSession(role, sessionId, onFrame, onPlacement, onDrag = 
     // Binary → JPEG frame (laptop side only)
     if (event.data instanceof Blob) {
       if (role === 'laptop' && onFrame) {
-        const url = URL.createObjectURL(event.data);
-        onFrame(url);
+        // Pass the raw Blob directly — no blob URL needed
+        onFrame(event.data);
       }
       return;
     }
