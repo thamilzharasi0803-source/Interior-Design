@@ -2,7 +2,7 @@ import express from 'express';
 import cors from 'cors';
 import dotenv from 'dotenv';
 import { createServer } from 'http';
-import { Server as SocketIO } from 'socket.io';
+import { WebSocketServer } from 'ws';
 import { networkInterfaces } from 'os';
 import authRoutes from './routes/authRoutes.js';
 import furnitureRoutes from './routes/furnitureRoutes.js';
@@ -79,91 +79,69 @@ app.use((err, req, res, next) => {
   });
 });
 
-// ─── HTTP server + Socket.io for WebRTC AR signaling ─────────────────────────
+// ─── HTTP server + native WebSocket signaling ─────────────────────────────
 const httpServer = createServer(app);
 
-const io = new SocketIO(httpServer, {
-  cors: {
-    origin: '*',
-    methods: ['GET', 'POST'],
-  },
+const wss = new WebSocketServer({ noServer: true });
+
+// In-memory session map: sessionId → { laptop: ws | null, mobile: ws | null }
+const sessions = new Map();
+
+wss.on('connection', (ws, req) => {
+  const url = new URL(req.url, `http://localhost:${PORT}`);
+  const sessionId = url.searchParams.get('sessionId') || 'default';
+  const role = url.searchParams.get('role') || 'unknown';
+
+  if (!sessions.has(sessionId)) sessions.set(sessionId, { laptop: null, mobile: null });
+  const session = sessions.get(sessionId);
+  session[role] = ws;
+
+  console.log(`[Signal] ${role} joined session ${sessionId}`);
+
+  // Notify the other peer
+  const other = role === 'laptop' ? session.mobile : session.laptop;
+  if (other && other.readyState === 1) {
+    other.send(JSON.stringify({ type: 'peer-joined', payload: { role } }));
+  }
+
+  ws.on('message', (raw) => {
+    let msg;
+    try { msg = JSON.parse(raw); } catch { return; }
+    const { type, payload } = msg;
+    const sess = sessions.get(sessionId);
+    if (!sess) return;
+    const target = role === 'laptop' ? sess.mobile : sess.laptop;
+    if (target && target.readyState === 1) {
+      target.send(JSON.stringify({ type, payload }));
+    }
+  });
+
+  ws.on('close', () => {
+    const sess = sessions.get(sessionId);
+    if (!sess) return;
+    sess[role] = null;
+    const remaining = role === 'laptop' ? sess.mobile : sess.laptop;
+    if (remaining && remaining.readyState === 1) {
+      remaining.send(JSON.stringify({ type: 'peer-disconnected', payload: { role } }));
+    }
+    if (!sess.laptop && !sess.mobile) sessions.delete(sessionId);
+    console.log(`[Signal] ${role} left session ${sessionId}`);
+  });
+
+  ws.on('error', (err) => console.error(`[Signal] error (${role}/${sessionId}):`, err.message));
 });
 
-// Track which sockets are in each session and their role
-const sessions = new Map(); // sessionId → { laptop: socketId | null, mobile: socketId | null }
-
-io.on('connection', (socket) => {
-  console.log(`[Socket.io] Client connected: ${socket.id}`);
-
-  // Both laptop and mobile call this to join a named AR session
-  socket.on('join-ar-session', ({ sessionId, role }) => {
-    socket.join(sessionId);
-    socket.data.sessionId = sessionId;
-    socket.data.role = role; // 'laptop' | 'mobile'
-
-    if (!sessions.has(sessionId)) {
-      sessions.set(sessionId, { laptop: null, mobile: null });
-    }
-    const session = sessions.get(sessionId);
-    session[role] = socket.id;
-
-    console.log(`[AR Session] ${role} joined session ${sessionId}`);
-
-    // Notify the other peer that someone joined
-    socket.to(sessionId).emit('peer-joined', { role });
-  });
-
-  // ── WebRTC signaling relay ───────────────────────────────────────────────────
-  // Mobile sends offer → relay to laptop
-  socket.on('webrtc-offer', ({ sessionId, offer }) => {
-    console.log(`[WebRTC] Offer from ${socket.data.role} in session ${sessionId}`);
-    socket.to(sessionId).emit('webrtc-offer', { offer });
-  });
-
-  // Laptop sends answer → relay to mobile
-  socket.on('webrtc-answer', ({ sessionId, answer }) => {
-    console.log(`[WebRTC] Answer from ${socket.data.role} in session ${sessionId}`);
-    socket.to(sessionId).emit('webrtc-answer', { answer });
-  });
-
-  // ICE candidates – relay to other peer
-  socket.on('ice-candidate', ({ sessionId, candidate }) => {
-    socket.to(sessionId).emit('ice-candidate', { candidate });
-  });
-
-  // ── AR state sync ────────────────────────────────────────────────────────────
-  // Laptop places furniture → broadcast placement state to mobile
-  socket.on('ar-placement', ({ sessionId, placedItems, roomDimensions }) => {
-    socket.to(sessionId).emit('ar-placement', { placedItems, roomDimensions });
-  });
-
-  // Mobile drags furniture → broadcast updated position to laptop
-  socket.on('ar-drag', ({ sessionId, instanceId, pos3D }) => {
-    socket.to(sessionId).emit('ar-drag', { instanceId, pos3D });
-  });
-
-  socket.on('disconnect', () => {
-    const { sessionId, role } = socket.data;
-    if (sessionId && sessions.has(sessionId)) {
-      const session = sessions.get(sessionId);
-      if (session[role] === socket.id) {
-        session[role] = null;
-      }
-      // Clean up empty sessions
-      if (!session.laptop && !session.mobile) {
-        sessions.delete(sessionId);
-      }
-      io.to(sessionId).emit('peer-disconnected', { role });
-    }
-    console.log(`[Socket.io] Client disconnected: ${socket.id}`);
-  });
+// Upgrade HTTP → WebSocket only for /api/signal
+httpServer.on('upgrade', (req, socket, head) => {
+  if (req.url?.startsWith('/api/signal')) {
+    wss.handleUpgrade(req, socket, head, (ws) => wss.emit('connection', ws, req));
+  } else {
+    socket.destroy();
+  }
 });
 
 httpServer.listen(PORT, () => {
   console.log(`AR Interior Designer Backend running on http://localhost:${PORT}`);
-  console.log(`Socket.io AR signaling active`);
+  console.log(`WebSocket signaling active at ws://localhost:${PORT}/api/signal`);
   console.log(`Environment: ${process.env.NODE_ENV || 'development'}`);
-  console.log(`Database URL: ${process.env.DATABASE_URL || 'file:./dev.db'}`);
 });
-
-export default app;

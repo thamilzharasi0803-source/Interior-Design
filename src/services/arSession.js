@@ -1,48 +1,22 @@
 /**
- * arSession.js  —  AR signaling via Ably (works on Vercel, no Socket.io needed)
+ * arSession.js  —  AR signaling via native WebSocket → /api/signal
  *
- * Drop-in replacement for the original Socket.io version.
+ * Drop-in replacement for the old Socket.io version.
  * Public API is identical so ARLiveFeedView and MobileCameraPage need no changes.
  *
  * How it works:
- *   - Both peers join an Ably channel named  ar-session-<sessionId>
- *   - WebRTC offer / answer / ICE are published as Ably messages
- *   - AR placement / drag events are also published as Ably messages
- *   - Ably delivers them in real-time to the other subscriber
- *
- * Setup:
- *   1. Create a free Ably account at https://ably.com
- *   2. Copy your API key (looks like  xxxxx.yyyyyy:zzzzzzz)
- *   3. Set  VITE_ABLY_API_KEY=<your key>  in .env  (dev)
- *      and  ABLY_API_KEY=<your key>  in Vercel env  (prod token endpoint)
+ *   • Both peers open a WebSocket to  wss://<host>/api/signal?sessionId=X&role=Y
+ *   • The Vercel Node.js serverless function at api/signal.js relays messages
+ *     between the laptop and mobile in the same session room
+ *   • WebRTC offer / answer / ICE are relayed as JSON messages
+ *   • AR placement / drag events are relayed the same way
+ *   • No third-party service. No API key. Works on Vercel free tier.
  */
-
-import Ably from 'ably';
 
 const ICE_SERVERS = [
   { urls: 'stun:stun.l.google.com:19302' },
   { urls: 'stun:stun1.l.google.com:19302' },
 ];
-
-// ── Ably client factory ──────────────────────────────────────────────────────
-// In production the browser fetches a short-lived token from /api/ably-token.
-// In local dev you can set VITE_ABLY_API_KEY directly (key never sent to mobile).
-function makeAblyClient(clientId) {
-  const directKey = import.meta.env.VITE_ABLY_API_KEY;
-
-  if (directKey) {
-    // Local dev: use the key directly (safe on LAN, never committed)
-    return new Ably.Realtime({ key: directKey, clientId });
-  }
-
-  // Production: fetch token from our serverless function
-  return new Ably.Realtime({
-    authUrl: '/api/ably-token',
-    authMethod: 'GET',
-    authParams: { clientId },
-    clientId,
-  });
-}
 
 /**
  * @param {'laptop' | 'mobile'} role
@@ -52,19 +26,37 @@ function makeAblyClient(clientId) {
  * @param {(data: {instanceId, pos3D}) => void | null} onDrag
  */
 export function createARSession(role, sessionId, onRemoteStream, onPlacement, onDrag = null) {
-  const clientId = `${role}-${Date.now()}`;
-  let ablyClient  = null;
-  let channel     = null;
-  let pc          = null;   // RTCPeerConnection
+  let ws = null;
+  let pc = null;
   let localStream = null;
 
-  // ── Peer connection ────────────────────────────────────────────────────────
+  // ── Build the WebSocket URL ───────────────────────────────────────────────
+  // On Vercel:   wss://your-app.vercel.app/api/signal?...
+  // On localhost: ws://localhost:5000/api/signal?...  (dev backend still runs)
+  function getSignalUrl() {
+    const { protocol, hostname, port } = window.location;
+    const wsProto = protocol === 'https:' ? 'wss:' : 'ws:';
+
+    const isLocalhost = hostname === 'localhost' || hostname === '127.0.0.1';
+    if (isLocalhost) {
+      // Dev: point at the local Express backend (port 5000)
+      const devBackend = import.meta.env.VITE_BACKEND_URL || 'http://localhost:5000';
+      const devWs = devBackend.replace(/^http/, 'ws');
+      return `${devWs}/api/signal?sessionId=${sessionId}&role=${role}`;
+    }
+
+    // Production: same origin, Vercel handles the upgrade
+    const portStr = port ? `:${port}` : '';
+    return `${wsProto}//${hostname}${portStr}/api/signal?sessionId=${sessionId}&role=${role}`;
+  }
+
+  // ── Peer connection ───────────────────────────────────────────────────────
   const makePeerConnection = () => {
     pc = new RTCPeerConnection({ iceServers: ICE_SERVERS });
 
     pc.onicecandidate = (event) => {
       if (event.candidate) {
-        channel?.publish('ice-candidate', { candidate: event.candidate, from: role });
+        send('ice-candidate', { candidate: event.candidate });
       }
     };
 
@@ -81,76 +73,93 @@ export function createARSession(role, sessionId, onRemoteStream, onPlacement, on
     return pc;
   };
 
-  // ── Incoming message handler ───────────────────────────────────────────────
-  const handleMessage = async (msg) => {
-    const { name, data } = msg;
+  // ── Send a message via WebSocket ──────────────────────────────────────────
+  const send = (type, payload) => {
+    if (ws && ws.readyState === WebSocket.OPEN) {
+      ws.send(JSON.stringify({ type, payload }));
+    }
+  };
 
-    if (name === 'peer-joined') {
-      // Mobile creates offer once laptop is in the channel
-      if (role === 'mobile' && data.role === 'laptop') {
+  // ── Handle incoming messages ──────────────────────────────────────────────
+  const handleMessage = async (type, payload) => {
+    if (type === 'peer-joined') {
+      console.log(`[AR Session] Peer joined: ${payload.role}`);
+      // Mobile creates the offer once it knows the laptop is present
+      if (role === 'mobile' && payload.role === 'laptop') {
         await sendOffer();
       }
     }
 
-    if (name === 'webrtc-offer' && data.from !== role) {
+    if (type === 'webrtc-offer') {
       if (role !== 'laptop') return;
       if (!pc) makePeerConnection();
-      await pc.setRemoteDescription(new RTCSessionDescription(data.offer));
+      await pc.setRemoteDescription(new RTCSessionDescription(payload.offer));
       const answer = await pc.createAnswer();
       await pc.setLocalDescription(answer);
-      channel.publish('webrtc-answer', { answer, from: role });
+      send('webrtc-answer', { answer });
     }
 
-    if (name === 'webrtc-answer' && data.from !== role) {
+    if (type === 'webrtc-answer') {
       if (role !== 'mobile' || !pc) return;
-      await pc.setRemoteDescription(new RTCSessionDescription(data.answer));
+      await pc.setRemoteDescription(new RTCSessionDescription(payload.answer));
     }
 
-    if (name === 'ice-candidate' && data.from !== role) {
-      if (pc && data.candidate) {
+    if (type === 'ice-candidate') {
+      if (pc && payload.candidate) {
         try {
-          await pc.addIceCandidate(new RTCIceCandidate(data.candidate));
+          await pc.addIceCandidate(new RTCIceCandidate(payload.candidate));
         } catch (e) {
           console.warn('[ICE] Could not add candidate:', e.message);
         }
       }
     }
 
-    if (name === 'ar-placement' && data.from !== role) {
-      if (onPlacement) onPlacement(data);
+    if (type === 'ar-placement') {
+      if (onPlacement) onPlacement(payload);
     }
 
-    if (name === 'ar-drag' && data.from !== role) {
-      if (onDrag) onDrag(data);
+    if (type === 'ar-drag') {
+      if (onDrag) onDrag(payload);
+    }
+
+    if (type === 'peer-disconnected') {
+      console.log(`[AR Session] Peer disconnected: ${payload.role}`);
     }
   };
 
-  // ── connect ────────────────────────────────────────────────────────────────
+  // ── connect ───────────────────────────────────────────────────────────────
   const connect = () => {
     return new Promise((resolve, reject) => {
-      ablyClient = makeAblyClient(clientId);
-      channel = ablyClient.channels.get(`ar-session-${sessionId}`);
+      const url = getSignalUrl();
+      console.log(`[AR Session] Connecting to ${url}`);
+      ws = new WebSocket(url);
 
-      ablyClient.connection.once('connected', () => {
-        console.log(`[AR Session] Ably connected as ${role} (${clientId})`);
+      ws.onopen = () => {
+        console.log(`[AR Session] WebSocket open as ${role}`);
+        resolve(ws);
+      };
 
-        // Subscribe to all messages on this channel
-        channel.subscribe(handleMessage);
+      ws.onmessage = (event) => {
+        try {
+          const { type, payload } = JSON.parse(event.data);
+          handleMessage(type, payload);
+        } catch (e) {
+          console.warn('[AR Session] Bad message:', e);
+        }
+      };
 
-        // Announce presence
-        channel.publish('peer-joined', { role, clientId });
-
-        resolve(channel);
-      });
-
-      ablyClient.connection.once('failed', (err) => {
-        console.error('[AR Session] Ably connection failed:', err);
+      ws.onerror = (err) => {
+        console.error('[AR Session] WebSocket error:', err);
         reject(err);
-      });
+      };
+
+      ws.onclose = () => {
+        console.log('[AR Session] WebSocket closed');
+      };
     });
   };
 
-  // ── startCamera (mobile only) ──────────────────────────────────────────────
+  // ── startCamera (mobile only) ─────────────────────────────────────────────
   const startCamera = async () => {
     if (role !== 'mobile') throw new Error('startCamera() is for mobile only');
     makePeerConnection();
@@ -162,30 +171,29 @@ export function createARSession(role, sessionId, onRemoteStream, onPlacement, on
     return localStream;
   };
 
-  // ── sendOffer (mobile after camera ready) ─────────────────────────────────
+  // ── sendOffer (mobile, after camera is ready) ─────────────────────────────
   const sendOffer = async () => {
     if (!pc) makePeerConnection();
     const offer = await pc.createOffer({ offerToReceiveVideo: false });
     await pc.setLocalDescription(offer);
-    channel.publish('webrtc-offer', { offer, from: role });
+    send('webrtc-offer', { offer });
   };
 
   // ── sendPlacement (laptop → mobile) ──────────────────────────────────────
   const sendPlacement = (placedItems, roomDimensions) => {
-    channel?.publish('ar-placement', { placedItems, roomDimensions, from: role });
+    send('ar-placement', { placedItems, roomDimensions });
   };
 
   // ── sendDrag (either side) ────────────────────────────────────────────────
   const sendDrag = (instanceId, pos3D) => {
-    channel?.publish('ar-drag', { instanceId, pos3D, from: role });
+    send('ar-drag', { instanceId, pos3D });
   };
 
   // ── close ─────────────────────────────────────────────────────────────────
   const close = () => {
     localStream?.getTracks().forEach((t) => t.stop());
     if (pc) { pc.close(); pc = null; }
-    channel?.unsubscribe();
-    ablyClient?.close();
+    if (ws) { ws.close(); ws = null; }
   };
 
   return { connect, startCamera, sendOffer, sendPlacement, sendDrag, close };
