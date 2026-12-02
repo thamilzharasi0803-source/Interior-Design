@@ -1,23 +1,20 @@
 /**
  * ARLiveFeedView.jsx  — Laptop side of the Live AR feature
  *
- * • Shows the mobile camera feed via WebRTC in a <video> element
+ * • Receives JPEG frames from mobile over WebSocket and shows them in <img>
  * • Overlays a transparent Three.js canvas with placed furniture
- * • Supports dragging furniture with the mouse — position is synced
- *   to mobile in real-time via ar-drag socket events
- * • Two-finger pinch / scroll wheel on a selected item rotates it
+ * • Drag/rotate furniture on the laptop; position syncs to mobile in real-time
  */
 
 import React, { useRef, useEffect, useState, useCallback } from 'react';
 import * as THREE from 'three';
-import { Wifi, WifiOff, Camera, Loader2, X, Info, Move, RotateCw } from 'lucide-react';
+import { Wifi, WifiOff, Loader2, X, Info, Move, RotateCw } from 'lucide-react';
 import { useDesign } from '../../context/DesignContext';
 import { createARSession } from '../../services/arSession.js';
-import { ROOM_PRESETS } from '../../data/roomPresets.js';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { getModelAssetUrl } from '../../data/modelManifest.js';
 
-// ─── Shared placeholder geometry ─────────────────────────────────────────────
+// ─── Placeholder geometry ─────────────────────────────────────────────────────
 function buildPlaceholder(furniture) {
   const group = new THREE.Group();
   const hex = parseInt((furniture.colorHex || '#D7CEC2').replace('#', ''), 16);
@@ -59,7 +56,6 @@ function buildPlaceholder(furniture) {
   return group;
 }
 
-// ─── Highlight helpers ────────────────────────────────────────────────────────
 function setHighlight(obj, on) {
   obj.traverse((c) => {
     if (!c.isMesh) return;
@@ -76,37 +72,28 @@ export const ARLiveFeedView = ({ sessionId, onClose }) => {
   const { displayDesign, updateItems, beginDesignTransaction } = useDesign();
   const currentDesign = displayDesign;
 
-  const videoRef    = useRef(null);
-  const overlayRef  = useRef(null);
+  const imgRef      = useRef(null);   // <img> that shows mobile JPEG frames
+  const overlayRef  = useRef(null);   // Three.js canvas
   const containerRef = useRef(null);
   const sceneRef    = useRef(null);
   const cameraRef   = useRef(null);
   const rendererRef = useRef(null);
   const animFrameRef = useRef(null);
   const raycasterRef = useRef(new THREE.Raycaster());
-  const floorPlaneRef = useRef(null);        // invisible floor for raycasting
-  const furnitureObjectsRef = useRef({});    // instanceId → THREE.Group
+  const floorPlaneRef = useRef(null);
+  const furnitureObjectsRef = useRef({});
   const sessionRef  = useRef(null);
   const loaderRef   = useRef(new GLTFLoader());
 
-  // Drag state (all in refs to avoid re-renders mid-drag)
-  const dragStateRef = useRef({
-    active: false,
-    instanceId: null,
-    object: null,
-    offsetX: 0,   // world-space offset from object origin to click point on floor
-    offsetZ: 0,
-  });
-  const dragModeRef = useRef('move'); // 'move' | 'rotate'
+  const dragStateRef = useRef({ active: false, instanceId: null, object: null, offsetX: 0, offsetZ: 0 });
+  const dragModeRef  = useRef('move');
   const lastPointerXRef = useRef(0);
 
-  const [status, setStatus]       = useState('waiting');
-  const [statusMsg, setStatusMsg] = useState('Waiting for mobile to connect…');
-  const [videoReady, setVideoReady] = useState(false);
+  const [connected, setConnected] = useState(false);
+  const [frameReady, setFrameReady] = useState(false);
   const [dragMode, setDragMode]   = useState('move');
   const [selectedId, setSelectedId] = useState(null);
 
-  // Keep dragMode ref in sync with state
   useEffect(() => { dragModeRef.current = dragMode; }, [dragMode]);
 
   // ── Three.js init ──────────────────────────────────────────────────────────
@@ -116,7 +103,7 @@ export const ARLiveFeedView = ({ sessionId, onClose }) => {
     const w = canvas.clientWidth || 1280;
     const h = canvas.clientHeight || 720;
 
-    const scene = new THREE.Scene();
+    const scene    = new THREE.Scene();
     sceneRef.current = scene;
 
     const camera = new THREE.PerspectiveCamera(60, w / h, 0.1, 100);
@@ -126,13 +113,12 @@ export const ARLiveFeedView = ({ sessionId, onClose }) => {
 
     const renderer = new THREE.WebGLRenderer({ canvas, alpha: true, antialias: true });
     renderer.setSize(w, h, false);
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.5)); // cap at 1.5x on laptop
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.5));
     renderer.shadowMap.enabled = true;
     renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     renderer.setClearColor(0x000000, 0);
     rendererRef.current = renderer;
 
-    // Invisible floor plane used for drag raycasting
     const floorGeo = new THREE.PlaneGeometry(100, 100);
     const floorMat = new THREE.MeshBasicMaterial({ visible: false, side: THREE.DoubleSide });
     const floor = new THREE.Mesh(floorGeo, floorMat);
@@ -154,10 +140,9 @@ export const ARLiveFeedView = ({ sessionId, onClose }) => {
 
     const onResize = () => {
       if (!canvas) return;
-      const rw = canvas.clientWidth, rh = canvas.clientHeight;
-      camera.aspect = rw / rh;
+      camera.aspect = canvas.clientWidth / canvas.clientHeight;
       camera.updateProjectionMatrix();
-      renderer.setSize(rw, rh, false);
+      renderer.setSize(canvas.clientWidth, canvas.clientHeight, false);
     };
     window.addEventListener('resize', onResize);
     return () => window.removeEventListener('resize', onResize);
@@ -184,7 +169,6 @@ export const ARLiveFeedView = ({ sessionId, onClose }) => {
       const dimD  = (item.dimensions?.depth  || 60)  / 100;
       const dimH  = (item.dimensions?.height || 80)  / 100;
 
-      // Skip updating objects that are currently being dragged
       if (dragStateRef.current.active && dragStateRef.current.instanceId === item.instanceId) return;
 
       if (!furnitureObjectsRef.current[item.instanceId]) {
@@ -218,8 +202,7 @@ export const ARLiveFeedView = ({ sessionId, onClose }) => {
     });
   }, [currentDesign?.placedItems, currentDesign?.roomDimensions]);
 
-  // ── Broadcast placement to mobile on change — debounced 200ms ───────────
-  // Debounce prevents flooding when multiple items update in quick succession
+  // ── Broadcast placement to mobile — debounced 200ms ───────────────────────
   useEffect(() => {
     if (!sessionRef.current) return;
     const timer = setTimeout(() => {
@@ -231,7 +214,7 @@ export const ARLiveFeedView = ({ sessionId, onClose }) => {
     return () => clearTimeout(timer);
   }, [currentDesign?.placedItems]);
 
-  // ── NDC helper ────────────────────────────────────────────────────────────
+  // ── NDC + floor raycast helpers ───────────────────────────────────────────
   const getNDC = useCallback((clientX, clientY) => {
     const canvas = overlayRef.current;
     if (!canvas) return new THREE.Vector2();
@@ -242,7 +225,6 @@ export const ARLiveFeedView = ({ sessionId, onClose }) => {
     );
   }, []);
 
-  // ── Raycast floor → world pos ─────────────────────────────────────────────
   const raycastFloor = useCallback((clientX, clientY) => {
     const ndc = getNDC(clientX, clientY);
     raycasterRef.current.setFromCamera(ndc, cameraRef.current);
@@ -250,52 +232,39 @@ export const ARLiveFeedView = ({ sessionId, onClose }) => {
     return hits.length > 0 ? hits[0].point : null;
   }, [getNDC]);
 
-  // ── Pointer events (laptop mouse drag) ───────────────────────────────────
+  // ── Pointer events ────────────────────────────────────────────────────────
   const handlePointerDown = useCallback((e) => {
     if (e.button !== 0) return;
     const ndc = getNDC(e.clientX, e.clientY);
     raycasterRef.current.setFromCamera(ndc, cameraRef.current);
+    const hits = raycasterRef.current.intersectObjects(Object.values(furnitureObjectsRef.current), true);
 
-    const objects = Object.values(furnitureObjectsRef.current);
-    const hits = raycasterRef.current.intersectObjects(objects, true);
-
-    if (hits.length === 0) {
-      // Deselect
+    if (!hits.length) {
       if (dragStateRef.current.instanceId) {
-        const prev = furnitureObjectsRef.current[dragStateRef.current.instanceId];
-        if (prev) setHighlight(prev, false);
+        setHighlight(furnitureObjectsRef.current[dragStateRef.current.instanceId], false);
       }
       dragStateRef.current.instanceId = null;
       setSelectedId(null);
       return;
     }
 
-    // Walk up to top-level group
     let obj = hits[0].object;
     while (obj.parent && !obj.parent.isScene) obj = obj.parent;
     const instanceId = obj.userData.instanceId;
 
-    // Highlight
     if (dragStateRef.current.instanceId && dragStateRef.current.instanceId !== instanceId) {
-      const prev = furnitureObjectsRef.current[dragStateRef.current.instanceId];
-      if (prev) setHighlight(prev, false);
+      setHighlight(furnitureObjectsRef.current[dragStateRef.current.instanceId], false);
     }
     setHighlight(obj, true);
     setSelectedId(instanceId);
 
     if (dragModeRef.current === 'move') {
-      const floorPoint = raycastFloor(e.clientX, e.clientY);
-      if (!floorPoint) return;
-      dragStateRef.current = {
-        active: true,
-        instanceId,
-        object: obj,
-        offsetX: obj.position.x - floorPoint.x,
-        offsetZ: obj.position.z - floorPoint.z,
-      };
+      const pt = raycastFloor(e.clientX, e.clientY);
+      if (!pt) return;
+      dragStateRef.current = { active: true, instanceId, object: obj,
+        offsetX: obj.position.x - pt.x, offsetZ: obj.position.z - pt.z };
       beginDesignTransaction?.();
     } else {
-      // rotate mode
       dragStateRef.current = { active: true, instanceId, object: obj, offsetX: 0, offsetZ: 0 };
       lastPointerXRef.current = e.clientX;
     }
@@ -307,50 +276,33 @@ export const ARLiveFeedView = ({ sessionId, onClose }) => {
     if (!ds.active || !ds.object) return;
 
     if (dragModeRef.current === 'rotate') {
-      const delta = (e.clientX - lastPointerXRef.current) * 0.015;
-      ds.object.rotation.y += delta;
+      ds.object.rotation.y += (e.clientX - lastPointerXRef.current) * 0.015;
       lastPointerXRef.current = e.clientX;
-      const pos3D = {
-        x: ds.object.position.x,
-        y: ds.object.position.y,
-        z: ds.object.position.z,
-        ry: ds.object.rotation.y,
-      };
-      sessionRef.current?.sendDrag(ds.instanceId, pos3D);
+      sessionRef.current?.sendDrag(ds.instanceId, {
+        x: ds.object.position.x, y: ds.object.position.y,
+        z: ds.object.position.z, ry: ds.object.rotation.y,
+      });
       return;
     }
 
-    const floorPoint = raycastFloor(e.clientX, e.clientY);
-    if (!floorPoint) return;
-
-    const newX = floorPoint.x + ds.offsetX;
-    const newZ = floorPoint.z + ds.offsetZ;
+    const pt = raycastFloor(e.clientX, e.clientY);
+    if (!pt) return;
+    const newX = pt.x + ds.offsetX, newZ = pt.z + ds.offsetZ;
     ds.object.position.set(newX, ds.object.position.y, newZ);
-
-    const pos3D = { x: newX, y: ds.object.position.y, z: newZ, ry: ds.object.rotation.y };
-    // Send low-latency drag update to mobile
-    sessionRef.current?.sendDrag(ds.instanceId, pos3D);
+    sessionRef.current?.sendDrag(ds.instanceId, { x: newX, y: ds.object.position.y, z: newZ, ry: ds.object.rotation.y });
   }, [raycastFloor]);
 
   const handlePointerUp = useCallback(() => {
     const ds = dragStateRef.current;
     if (!ds.active || !ds.object) return;
-
-    const pos3D = {
-      x: ds.object.position.x,
-      y: ds.object.position.y,
-      z: ds.object.position.z,
-      ry: ds.object.rotation.y,
-    };
-
-    // Commit final position back to DesignContext so it persists
-    updateItems?.([{ instanceId: ds.instanceId, updates: { pos3D } }]);
-
+    updateItems?.([{ instanceId: ds.instanceId, updates: { pos3D: {
+      x: ds.object.position.x, y: ds.object.position.y,
+      z: ds.object.position.z, ry: ds.object.rotation.y,
+    } } }]);
     dragStateRef.current.active = false;
     if (overlayRef.current) overlayRef.current.style.cursor = 'default';
   }, [updateItems]);
 
-  // Handle incoming drag from mobile
   const handleRemoteDrag = useCallback(({ instanceId, pos3D }) => {
     const obj = furnitureObjectsRef.current[instanceId];
     if (!obj) return;
@@ -358,23 +310,21 @@ export const ARLiveFeedView = ({ sessionId, onClose }) => {
     obj.rotation.y = pos3D.ry || 0;
   }, []);
 
-  // ── Socket + WebRTC session ───────────────────────────────────────────────
+  // ── Session init ──────────────────────────────────────────────────────────
   useEffect(() => {
     const cleanup = initThree();
 
-    const onRemoteStream = (stream) => {
-      if (videoRef.current) {
-        videoRef.current.srcObject = stream;
-        videoRef.current.play().catch(() => {});
-        setStatus('connected');
-        setStatusMsg('Mobile camera connected');
-        setVideoReady(true);
+    // onFrame: mobile sends JPEG blobs → display in <img>
+    const onFrame = (blobUrl) => {
+      if (imgRef.current) {
+        imgRef.current.src = blobUrl;
+        if (!frameReady) setFrameReady(true);
       }
     };
 
-    const session = createARSession('laptop', sessionId, onRemoteStream, null, handleRemoteDrag);
+    const session = createARSession('laptop', sessionId, onFrame, null, handleRemoteDrag);
     sessionRef.current = session;
-    session.connect().then(() => setStatusMsg('Waiting for mobile to scan QR code…'));
+    session.connect().then(() => setConnected(true)).catch(console.error);
 
     return () => {
       cancelAnimationFrame(animFrameRef.current);
@@ -384,7 +334,6 @@ export const ARLiveFeedView = ({ sessionId, onClose }) => {
     };
   }, [sessionId, initThree, handleRemoteDrag]);
 
-  // ── Canvas pointer event wiring ───────────────────────────────────────────
   useEffect(() => {
     const canvas = overlayRef.current;
     if (!canvas) return;
@@ -399,29 +348,32 @@ export const ARLiveFeedView = ({ sessionId, onClose }) => {
     };
   }, [handlePointerDown, handlePointerMove, handlePointerUp]);
 
-  // ─── Render ──────────────────────────────────────────────────────────────
+  // ── Render ────────────────────────────────────────────────────────────────
   return (
     <div ref={containerRef} className="relative w-full h-full bg-black overflow-hidden rounded-xl flex items-center justify-center">
 
-      {/* Remote mobile video feed */}
-      <video ref={videoRef} autoPlay playsInline muted
+      {/* Mobile camera feed — JPEG frames streamed over WebSocket */}
+      <img ref={imgRef}
+        alt="Mobile camera"
         className="absolute inset-0 w-full h-full object-cover"
-        style={{ display: videoReady ? 'block' : 'none' }}
+        style={{ display: frameReady ? 'block' : 'none' }}
       />
 
-      {/* Three.js overlay — pointer-events enabled for drag */}
+      {/* Three.js overlay */}
       <canvas ref={overlayRef}
         className="absolute inset-0 w-full h-full"
-        style={{ display: videoReady ? 'block' : 'none', cursor: 'default' }}
+        style={{ cursor: 'default' }}
       />
 
       {/* Waiting state */}
-      {!videoReady && (
-        <div className="flex flex-col items-center justify-center gap-4 text-white z-10 p-8 text-center">
+      {!frameReady && (
+        <div className="absolute inset-0 flex flex-col items-center justify-center gap-4 text-white z-10 p-8 text-center">
           <Loader2 className="w-10 h-10 animate-spin text-olive-400" />
-          <p className="text-sm font-medium text-white/90">{statusMsg}</p>
+          <p className="text-sm font-medium text-white/90">
+            {connected ? 'Waiting for mobile camera…' : 'Connecting…'}
+          </p>
           <p className="text-xs text-white/50 max-w-xs">
-            Scan the QR code on your phone. Make sure both devices are on the same Wi-Fi.
+            Scan the QR code on your phone, then allow camera access.
           </p>
         </div>
       )}
@@ -429,46 +381,34 @@ export const ARLiveFeedView = ({ sessionId, onClose }) => {
       {/* Top bar */}
       <div className="absolute top-3 left-3 right-3 z-20 flex items-center justify-between pointer-events-none">
         <div className={`flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-medium shadow pointer-events-auto ${
-          status === 'connected' ? 'bg-green-900/80 text-green-300' : 'bg-black/60 text-white/70'
+          frameReady ? 'bg-green-900/80 text-green-300' : 'bg-black/60 text-white/70'
         }`}>
-          {status === 'connected'
+          {frameReady
             ? <><Wifi className="w-3 h-3" /> Mobile connected</>
-            : <><WifiOff className="w-3 h-3" /> {statusMsg}</>}
+            : <><WifiOff className="w-3 h-3" /> {connected ? 'Waiting for camera…' : 'Connecting…'}</>}
         </div>
 
-        {/* Move / Rotate mode toggle */}
-        {videoReady && (
+        {frameReady && (
           <div className="flex items-center gap-1 bg-black/60 rounded-full p-1 pointer-events-auto">
-            <button
-              onClick={() => setDragMode('move')}
-              className={`flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-medium transition-colors ${
-                dragMode === 'move' ? 'bg-olive-600 text-white' : 'text-white/60 hover:text-white'
-              }`}
-              title="Drag to move furniture"
-            >
-              <Move className="w-3 h-3" /> Move
-            </button>
-            <button
-              onClick={() => setDragMode('rotate')}
-              className={`flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-medium transition-colors ${
-                dragMode === 'rotate' ? 'bg-olive-600 text-white' : 'text-white/60 hover:text-white'
-              }`}
-              title="Drag to rotate furniture"
-            >
-              <RotateCw className="w-3 h-3" /> Rotate
-            </button>
+            {['move','rotate'].map((m) => (
+              <button key={m} onClick={() => setDragMode(m)}
+                className={`flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-medium transition-colors ${
+                  dragMode === m ? 'bg-olive-600 text-white' : 'text-white/60 hover:text-white'
+                }`}>
+                {m === 'move' ? <Move className="w-3 h-3" /> : <RotateCw className="w-3 h-3" />}
+                {m.charAt(0).toUpperCase() + m.slice(1)}
+              </button>
+            ))}
           </div>
         )}
 
         <button onClick={onClose}
-          className="p-1.5 rounded-full bg-black/50 text-white hover:bg-black/80 transition-colors pointer-events-auto"
-        >
+          className="p-1.5 rounded-full bg-black/50 text-white hover:bg-black/80 transition-colors pointer-events-auto">
           <X className="w-4 h-4" />
         </button>
       </div>
 
-      {/* Bottom hint */}
-      {videoReady && (
+      {frameReady && (
         <div className="absolute bottom-3 left-3 z-20 flex items-center gap-1.5 px-3 py-1 rounded-full text-xs bg-black/50 text-white/70">
           <Info className="w-3 h-3" />
           {selectedId

@@ -104,19 +104,14 @@ wss.on('connection', (ws, req) => {
     other.send(JSON.stringify({ type: 'peer-joined', payload: { role } }));
   }
 
-  ws.on('message', (raw) => {
-    let msg;
-    try { msg = JSON.parse(raw); } catch { return; }
-    const { type, payload } = msg;
+  ws.on('message', (data, isBinary) => {
     const sess = sessions.get(sessionId);
     if (!sess) return;
     const target = role === 'laptop' ? sess.mobile : sess.laptop;
-    if (target && target.readyState === 1) {
-      target.send(JSON.stringify({ type, payload }));
-    }
-  });
-
-  ws.on('close', () => {
+    if (!target || target.readyState !== 1) return;
+    // Relay as-is: binary (JPEG frames) or text (JSON control messages)
+    target.send(data, { binary: isBinary });
+  });  ws.on('close', () => {
     const sess = sessions.get(sessionId);
     if (!sess) return;
     sess[role] = null;
