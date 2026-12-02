@@ -20,6 +20,7 @@ export default defineConfig(async () => ({
     port: 5173,
     host: '0.0.0.0',
     https: isDev,
+    // In development, proxy to local backend
     proxy: {
       '/api': {
         target: 'http://localhost:5000',
@@ -44,5 +45,9 @@ export default defineConfig(async () => ({
         },
       },
     },
+  },
+  resolve: {
+    // Ensure Vercel Edge Functions are included in the build
+    conditions: ['module', 'import', 'browser'],
   },
 }));
