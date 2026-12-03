@@ -1,110 +1,78 @@
 /**
  * ARLiveFeedView.jsx  — Laptop side of the Live AR feature
  *
- * • Receives JPEG frames from mobile over WebSocket and shows them in <img>
+ * • Receives JPEG frames from mobile over WebSocket and renders them onto a 2D canvas
  * • Overlays a transparent Three.js canvas with placed furniture
  * • Drag/rotate furniture on the laptop; position syncs to mobile in real-time
  */
 
-import React, { useRef, useEffect, useState, useCallback } from 'react';
+import React, { useRef, useEffect, useState, useCallback, useMemo } from 'react';
 import * as THREE from 'three';
 import { Wifi, WifiOff, Loader2, X, Info, Move, RotateCw } from 'lucide-react';
 import { useDesign } from '../../context/DesignContext';
 import { createARSession } from '../../services/arSession.js';
-import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
-import { getModelAssetUrl } from '../../data/modelManifest.js';
+import {
+  dedupePlacedItems,
+  disposeThreeObject,
+  setHighlight,
+  syncFurnitureScene,
+} from '../../services/arSceneHelpers.js';
 
-// ─── Placeholder geometry ─────────────────────────────────────────────────────
-function buildPlaceholder(furniture) {
-  const group = new THREE.Group();
-  const hex = parseInt((furniture.colorHex || '#D7CEC2').replace('#', ''), 16);
-  const mat = new THREE.MeshStandardMaterial({ color: hex, roughness: 0.65, metalness: 0.05 });
-  const woodMat = new THREE.MeshStandardMaterial({ color: 0x8a7356, roughness: 0.75 });
-  const type = furniture.modelType || furniture.category?.replace('s', '') || 'sofa';
-
-  if (type === 'sofa' || type === 'rounded-rect') {
-    const seat = new THREE.Mesh(new THREE.BoxGeometry(1.8, 0.3, 0.75), mat);
-    seat.position.y = 0.25; group.add(seat);
-    const back = new THREE.Mesh(new THREE.BoxGeometry(1.8, 0.55, 0.2), mat);
-    back.position.set(0, 0.65, -0.27); group.add(back);
-  } else if (type === 'chair') {
-    const seat = new THREE.Mesh(new THREE.BoxGeometry(0.6, 0.08, 0.6), mat);
-    seat.position.y = 0.46; group.add(seat);
-    const back = new THREE.Mesh(new THREE.BoxGeometry(0.6, 0.65, 0.07), mat);
-    back.position.set(0, 0.78, -0.26); group.add(back);
-  } else if (type === 'table' || type === 'rect') {
-    const top = new THREE.Mesh(new THREE.BoxGeometry(1.4, 0.06, 0.8), mat);
-    top.position.y = 0.75; group.add(top);
-    const legGeo = new THREE.CylinderGeometry(0.03, 0.03, 0.75, 8);
-    [[-0.62,0.375,0.34],[0.62,0.375,0.34],[-0.62,0.375,-0.34],[0.62,0.375,-0.34]].forEach(([x,y,z]) => {
-      const leg = new THREE.Mesh(legGeo, woodMat); leg.position.set(x,y,z); group.add(leg);
-    });
-  } else if (type === 'bed') {
-    const base = new THREE.Mesh(new THREE.BoxGeometry(1.6, 0.25, 2.1), mat);
-    base.position.y = 0.125; group.add(base);
-    const hb = new THREE.Mesh(new THREE.BoxGeometry(1.6, 0.9, 0.12), mat);
-    hb.position.set(0, 0.7, -0.95); group.add(hb);
-  } else if (type === 'cupboard') {
-    const body = new THREE.Mesh(new THREE.BoxGeometry(1.2, 1.8, 0.5), mat);
-    body.position.y = 0.9; group.add(body);
-  } else {
-    const box = new THREE.Mesh(new THREE.BoxGeometry(0.8, 0.8, 0.8), mat);
-    box.position.y = 0.4; group.add(box);
-  }
-  group.traverse((c) => { if (c.isMesh) { c.castShadow = true; c.receiveShadow = true; } });
-  group.userData = { ...furniture, isFurniture: true };
-  return group;
-}
-
-function setHighlight(obj, on) {
-  obj.traverse((c) => {
-    if (!c.isMesh) return;
-    const mats = Array.isArray(c.material) ? c.material : [c.material];
-    mats.forEach((m) => {
-      if (m.emissive) m.emissive.set(on ? 0x667755 : 0x000000);
-      if ('emissiveIntensity' in m) m.emissiveIntensity = on ? 0.4 : 0;
-    });
-  });
-}
-
-// ─── Component ────────────────────────────────────────────────────────────────
 export const ARLiveFeedView = ({ sessionId, onClose }) => {
   const { displayDesign, updateItems, beginDesignTransaction } = useDesign();
   const currentDesign = displayDesign;
+  const uniquePlacedItems = useMemo(
+    () => dedupePlacedItems(currentDesign?.placedItems || []),
+    [currentDesign?.placedItems],
+  );
 
-  const feedCanvasRef = useRef(null); // 2D canvas that draws incoming JPEG frames
-  const overlayRef  = useRef(null);   // Three.js canvas
-  const overlayRef  = useRef(null);   // Three.js canvas
+  const feedCanvasRef = useRef(null);
+  const feedCtxRef = useRef(null);
+  const overlayRef = useRef(null);
   const containerRef = useRef(null);
-  const sceneRef    = useRef(null);
-  const cameraRef   = useRef(null);
+  const sceneRef = useRef(null);
+  const cameraRef = useRef(null);
   const rendererRef = useRef(null);
   const animFrameRef = useRef(null);
   const raycasterRef = useRef(new THREE.Raycaster());
   const floorPlaneRef = useRef(null);
   const furnitureObjectsRef = useRef({});
-  const sessionRef  = useRef(null);
-  const loaderRef   = useRef(new GLTFLoader());
+  const activeLoadsRef = useRef(new Set());
+  const isMountedRef = useRef(false);
+  const sessionRef = useRef(null);
+  const latestDesignRef = useRef(currentDesign);
+
+  const frameReadyRef = useRef(false);
+  const decodingRef = useRef(false);
+  const pendingBlobRef = useRef(null);
 
   const dragStateRef = useRef({ active: false, instanceId: null, object: null, offsetX: 0, offsetZ: 0 });
-  const dragModeRef  = useRef('move');
+  const dragModeRef = useRef('move');
   const lastPointerXRef = useRef(0);
 
   const [connected, setConnected] = useState(false);
   const [frameReady, setFrameReady] = useState(false);
-  const [dragMode, setDragMode]   = useState('move');
+  const [dragMode, setDragMode] = useState('move');
   const [selectedId, setSelectedId] = useState(null);
 
-  useEffect(() => { dragModeRef.current = dragMode; }, [dragMode]);
+  useEffect(() => {
+    dragModeRef.current = dragMode;
+  }, [dragMode]);
+
+  useEffect(() => {
+    latestDesignRef.current = currentDesign;
+  }, [currentDesign]);
 
   // ── Three.js init ──────────────────────────────────────────────────────────
   const initThree = useCallback(() => {
     const canvas = overlayRef.current;
-    if (!canvas) return;
-    const w = canvas.clientWidth || 1280;
-    const h = canvas.clientHeight || 720;
+    const container = containerRef.current;
+    if (!canvas || !container) return;
 
-    const scene    = new THREE.Scene();
+    const w = container.clientWidth || 1280;
+    const h = container.clientHeight || 720;
+
+    const scene = new THREE.Scene();
     sceneRef.current = scene;
 
     const camera = new THREE.PerspectiveCamera(60, w / h, 0.1, 100);
@@ -112,9 +80,14 @@ export const ARLiveFeedView = ({ sessionId, onClose }) => {
     camera.lookAt(0, 0, 0);
     cameraRef.current = camera;
 
-    const renderer = new THREE.WebGLRenderer({ canvas, alpha: true, antialias: false });
+    const renderer = new THREE.WebGLRenderer({
+      canvas,
+      alpha: true,
+      antialias: true,
+      powerPreference: 'high-performance',
+    });
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
     renderer.setSize(w, h, false);
-    renderer.setPixelRatio(1);
     renderer.shadowMap.enabled = false;
     renderer.setClearColor(0x000000, 0);
     rendererRef.current = renderer;
@@ -128,7 +101,7 @@ export const ARLiveFeedView = ({ sessionId, onClose }) => {
 
     scene.add(new THREE.AmbientLight(0xffffff, 1.0));
     const sun = new THREE.DirectionalLight(0xfff8e7, 2.0);
-    sun.position.set(4, 8, 5); sun.castShadow = true;
+    sun.position.set(4, 8, 5);
     scene.add(sun);
     scene.add(new THREE.HemisphereLight(0xfff4e0, 0xd0c8b0, 0.5));
 
@@ -138,81 +111,53 @@ export const ARLiveFeedView = ({ sessionId, onClose }) => {
     };
     animate();
 
-    const onResize = () => {
-      if (!canvas) return;
-      camera.aspect = canvas.clientWidth / canvas.clientHeight;
+    const updateSize = () => {
+      const nw = container.clientWidth;
+      const nh = container.clientHeight;
+      if (!nw || !nh) return;
+      camera.aspect = nw / nh;
       camera.updateProjectionMatrix();
-      renderer.setSize(canvas.clientWidth, canvas.clientHeight, false);
+      renderer.setSize(nw, nh, false);
     };
-    window.addEventListener('resize', onResize);
-    return () => window.removeEventListener('resize', onResize);
+
+    const observer = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(updateSize) : null;
+    observer?.observe(container);
+    window.addEventListener('resize', updateSize);
+
+    return () => {
+      observer?.disconnect();
+      window.removeEventListener('resize', updateSize);
+    };
   }, []);
 
   // ── Sync DesignContext → Three.js scene ───────────────────────────────────
-  useEffect(() => {
+  const syncSceneNow = useCallback(() => {
     if (!sceneRef.current) return;
-    const scene = sceneRef.current;
-    const items = currentDesign?.placedItems || [];
-    const currentIds = new Set(items.map((i) => i.instanceId));
-
-    Object.keys(furnitureObjectsRef.current).forEach((id) => {
-      if (!currentIds.has(id)) {
-        scene.remove(furnitureObjectsRef.current[id]);
-        delete furnitureObjectsRef.current[id];
-      }
+    syncFurnitureScene({
+      scene: sceneRef.current,
+      items: latestDesignRef.current?.placedItems || [],
+      objectsMap: furnitureObjectsRef.current,
+      activeLoadsSet: activeLoadsRef.current,
+      activeDragId: dragStateRef.current.active ? dragStateRef.current.instanceId : null,
+      isStillActive: () => isMountedRef.current && sceneRef.current !== null,
     });
+  }, []);
 
-    items.forEach((item) => {
-      const pos   = item.pos3D || { x: 0, y: 0, z: 0, ry: 0 };
-      const scale = item.scale3D || item.scale || 1;
-      const dimW  = (item.dimensions?.width  || 100) / 100;
-      const dimD  = (item.dimensions?.depth  || 60)  / 100;
-      const dimH  = (item.dimensions?.height || 80)  / 100;
-
-      if (dragStateRef.current.active && dragStateRef.current.instanceId === item.instanceId) return;
-
-      if (!furnitureObjectsRef.current[item.instanceId]) {
-        const modelUrl = getModelAssetUrl({ id: item.furnitureId, modelUrl: item.modelUrl });
-        const addObj = (obj) => {
-          obj.userData.instanceId = item.instanceId;
-          obj.position.set(pos.x, pos.y, pos.z);
-          obj.rotation.y = pos.ry || item.rotation || 0;
-          obj.scale.setScalar(scale);
-          scene.add(obj);
-          furnitureObjectsRef.current[item.instanceId] = obj;
-        };
-        if (modelUrl) {
-          loaderRef.current.load(modelUrl, (gltf) => {
-            const obj = gltf.scene;
-            const box = new THREE.Box3().setFromObject(obj);
-            const size = new THREE.Vector3(); box.getSize(size);
-            const sf = Math.max(dimW / (size.x||1), dimD / (size.z||1), dimH / (size.y||1));
-            obj.scale.setScalar(sf * scale);
-            addObj(obj);
-          }, undefined, () => addObj(buildPlaceholder(item)));
-        } else {
-          addObj(buildPlaceholder(item));
-        }
-      } else {
-        const obj = furnitureObjectsRef.current[item.instanceId];
-        obj.position.set(pos.x, pos.y, pos.z);
-        obj.rotation.y = pos.ry || item.rotation || 0;
-        obj.scale.setScalar(scale);
-      }
-    });
-  }, [currentDesign?.placedItems, currentDesign?.roomDimensions]);
-
-  // ── Broadcast placement to mobile — debounced 200ms ───────────────────────
   useEffect(() => {
-    if (!sessionRef.current) return;
+    syncSceneNow();
+  }, [uniquePlacedItems, currentDesign?.roomDimensions, syncSceneNow]);
+
+  // ── Broadcast placement to mobile — debounced 150ms ───────────────────────
+  useEffect(() => {
+    if (!connected || !sessionRef.current) return;
     const timer = setTimeout(() => {
       sessionRef.current?.sendPlacement(
-        currentDesign?.placedItems || [],
+        uniquePlacedItems,
         currentDesign?.roomDimensions || null,
       );
-    }, 200);
+    }, 150);
     return () => clearTimeout(timer);
-  }, [currentDesign?.placedItems]);
+  }, [connected, uniquePlacedItems, currentDesign?.roomDimensions]);
 
   // ── NDC + floor raycast helpers ───────────────────────────────────────────
   const getNDC = useCallback((clientX, clientY) => {
@@ -220,8 +165,8 @@ export const ARLiveFeedView = ({ sessionId, onClose }) => {
     if (!canvas) return new THREE.Vector2();
     const rect = canvas.getBoundingClientRect();
     return new THREE.Vector2(
-      ((clientX - rect.left) / rect.width)  *  2 - 1,
-      ((clientY - rect.top)  / rect.height) * -2 + 1,
+      ((clientX - rect.left) / rect.width) * 2 - 1,
+      ((clientY - rect.top) / rect.height) * -2 + 1,
     );
   }, []);
 
@@ -261,14 +206,20 @@ export const ARLiveFeedView = ({ sessionId, onClose }) => {
     if (dragModeRef.current === 'move') {
       const pt = raycastFloor(e.clientX, e.clientY);
       if (!pt) return;
-      dragStateRef.current = { active: true, instanceId, object: obj,
-        offsetX: obj.position.x - pt.x, offsetZ: obj.position.z - pt.z };
+      dragStateRef.current = {
+        active: true,
+        instanceId,
+        object: obj,
+        offsetX: obj.position.x - pt.x,
+        offsetZ: obj.position.z - pt.z,
+      };
       beginDesignTransaction?.();
     } else {
       dragStateRef.current = { active: true, instanceId, object: obj, offsetX: 0, offsetZ: 0 };
       lastPointerXRef.current = e.clientX;
+      beginDesignTransaction?.();
     }
-    overlayRef.current.style.cursor = 'grabbing';
+    if (overlayRef.current) overlayRef.current.style.cursor = 'grabbing';
   }, [getNDC, raycastFloor, beginDesignTransaction]);
 
   const handlePointerMove = useCallback((e) => {
@@ -279,66 +230,155 @@ export const ARLiveFeedView = ({ sessionId, onClose }) => {
       ds.object.rotation.y += (e.clientX - lastPointerXRef.current) * 0.015;
       lastPointerXRef.current = e.clientX;
       sessionRef.current?.sendDrag(ds.instanceId, {
-        x: ds.object.position.x, y: ds.object.position.y,
-        z: ds.object.position.z, ry: ds.object.rotation.y,
+        x: ds.object.position.x,
+        y: ds.object.position.y,
+        z: ds.object.position.z,
+        ry: ds.object.rotation.y,
       });
       return;
     }
 
     const pt = raycastFloor(e.clientX, e.clientY);
     if (!pt) return;
-    const newX = pt.x + ds.offsetX, newZ = pt.z + ds.offsetZ;
+    const newX = pt.x + ds.offsetX;
+    const newZ = pt.z + ds.offsetZ;
     ds.object.position.set(newX, ds.object.position.y, newZ);
-    sessionRef.current?.sendDrag(ds.instanceId, { x: newX, y: ds.object.position.y, z: newZ, ry: ds.object.rotation.y });
+    sessionRef.current?.sendDrag(ds.instanceId, {
+      x: newX,
+      y: ds.object.position.y,
+      z: newZ,
+      ry: ds.object.rotation.y,
+    });
   }, [raycastFloor]);
 
   const handlePointerUp = useCallback(() => {
     const ds = dragStateRef.current;
     if (!ds.active || !ds.object) return;
-    updateItems?.([{ instanceId: ds.instanceId, updates: { pos3D: {
-      x: ds.object.position.x, y: ds.object.position.y,
-      z: ds.object.position.z, ry: ds.object.rotation.y,
-    } } }]);
+    const pos3D = {
+      x: ds.object.position.x,
+      y: ds.object.position.y,
+      z: ds.object.position.z,
+      ry: ds.object.rotation.y,
+    };
+    sessionRef.current?.sendDragEnd(ds.instanceId, pos3D);
+    updateItems?.([{ instanceId: ds.instanceId, updates: { pos3D } }]);
     dragStateRef.current.active = false;
     if (overlayRef.current) overlayRef.current.style.cursor = 'default';
   }, [updateItems]);
 
-  const handleRemoteDrag = useCallback(({ instanceId, pos3D }) => {
+  const handleRemoteDrag = useCallback(({ instanceId, pos3D, final }) => {
     const obj = furnitureObjectsRef.current[instanceId];
-    if (!obj) return;
-    obj.position.set(pos3D.x, pos3D.y, pos3D.z);
-    obj.rotation.y = pos3D.ry || 0;
-  }, []);
+    if (obj && pos3D) {
+      obj.position.set(pos3D.x, pos3D.y, pos3D.z);
+      obj.rotation.y = pos3D.ry || 0;
+    }
+    if (final && pos3D) {
+      updateItems?.([{ instanceId, updates: { pos3D } }]);
+    }
+  }, [updateItems]);
 
   // ── Session init ──────────────────────────────────────────────────────────
   useEffect(() => {
-    const cleanup = initThree();
+    isMountedRef.current = true;
+    frameReadyRef.current = false;
+    setFrameReady(false);
+    setConnected(false);
 
-    // Draw incoming JPEG blobs directly onto a 2D canvas — no img tag, no flicker
-    const onFrame = (blob) => {
+    const cleanupResize = initThree();
+    syncSceneNow();
+
+    const drawNextFrame = (blob) => {
+      if (!isMountedRef.current) return;
+      if (decodingRef.current) {
+        // Keep only the freshest frame while the previous bitmap is decoding
+        pendingBlobRef.current = blob;
+        return;
+      }
+
       const canvas = feedCanvasRef.current;
       if (!canvas) return;
-      createImageBitmap(blob).then((bitmap) => {
-        const ctx = canvas.getContext('2d');
-        canvas.width  = bitmap.width;
-        canvas.height = bitmap.height;
-        ctx.drawImage(bitmap, 0, 0);
-        bitmap.close();
-        if (!frameReady) setFrameReady(true);
-      }).catch(() => {});
+      decodingRef.current = true;
+
+      createImageBitmap(blob)
+        .then((bitmap) => {
+          if (!isMountedRef.current) {
+            bitmap.close();
+            return;
+          }
+          if (!feedCtxRef.current) {
+            feedCtxRef.current = canvas.getContext('2d', { alpha: false, desynchronized: true });
+          }
+          // Only resize canvas when dimensions change to avoid GPU texture reallocation every frame
+          if (canvas.width !== bitmap.width || canvas.height !== bitmap.height) {
+            canvas.width = bitmap.width;
+            canvas.height = bitmap.height;
+          }
+          feedCtxRef.current.drawImage(bitmap, 0, 0);
+          bitmap.close();
+
+          if (!frameReadyRef.current) {
+            frameReadyRef.current = true;
+            setFrameReady(true);
+          }
+        })
+        .catch(() => {})
+        .finally(() => {
+          decodingRef.current = false;
+          const nextBlob = pendingBlobRef.current;
+          if (nextBlob && isMountedRef.current) {
+            pendingBlobRef.current = null;
+            drawNextFrame(nextBlob);
+          }
+        });
     };
 
-    const session = createARSession('laptop', sessionId, onFrame, null, handleRemoteDrag);
+    const pushLatestPlacement = () => {
+      const items = dedupePlacedItems(latestDesignRef.current?.placedItems || []);
+      sessionRef.current?.sendPlacement(items, latestDesignRef.current?.roomDimensions || null);
+    };
+
+    const session = createARSession(
+      'laptop',
+      sessionId,
+      drawNextFrame,
+      null,
+      handleRemoteDrag,
+      (isPeerHere, peerRole) => {
+        if (isPeerHere && peerRole === 'mobile') {
+          pushLatestPlacement();
+        }
+      },
+    );
     sessionRef.current = session;
-    session.connect().then(() => setConnected(true)).catch(console.error);
+
+    session
+      .connect()
+      .then(() => {
+        if (!isMountedRef.current) return;
+        setConnected(true);
+        pushLatestPlacement();
+      })
+      .catch(console.error);
 
     return () => {
+      isMountedRef.current = false;
+      pendingBlobRef.current = null;
+      decodingRef.current = false;
+      feedCtxRef.current = null;
       cancelAnimationFrame(animFrameRef.current);
+
+      Object.values(furnitureObjectsRef.current).forEach(disposeThreeObject);
+      furnitureObjectsRef.current = {};
+      activeLoadsRef.current.clear();
+
       rendererRef.current?.dispose();
+      rendererRef.current = null;
+      sceneRef.current = null;
       session.close();
-      cleanup?.();
+      sessionRef.current = null;
+      cleanupResize?.();
     };
-  }, [sessionId, initThree, handleRemoteDrag]);
+  }, [sessionId, initThree, handleRemoteDrag, syncSceneNow]);
 
   useEffect(() => {
     const canvas = overlayRef.current;
@@ -346,26 +386,28 @@ export const ARLiveFeedView = ({ sessionId, onClose }) => {
     canvas.style.pointerEvents = 'auto';
     canvas.addEventListener('pointerdown', handlePointerDown);
     window.addEventListener('pointermove', handlePointerMove);
-    window.addEventListener('pointerup',   handlePointerUp);
+    window.addEventListener('pointerup', handlePointerUp);
     return () => {
       canvas.removeEventListener('pointerdown', handlePointerDown);
       window.removeEventListener('pointermove', handlePointerMove);
-      window.removeEventListener('pointerup',   handlePointerUp);
+      window.removeEventListener('pointerup', handlePointerUp);
     };
   }, [handlePointerDown, handlePointerMove, handlePointerUp]);
 
   // ── Render ────────────────────────────────────────────────────────────────
   return (
     <div ref={containerRef} className="relative w-full h-full bg-black overflow-hidden rounded-xl flex items-center justify-center">
-
-      {/* Mobile camera feed — drawn directly onto canvas, no img flicker */}
-      <canvas ref={feedCanvasRef}
-        className="absolute inset-0 w-full h-full object-cover"
-        style={{ display: frameReady ? 'block' : 'none' }}
+      {/* Mobile camera feed — drawn directly onto canvas */}
+      <canvas
+        ref={feedCanvasRef}
+        className={`absolute inset-0 w-full h-full object-cover transition-opacity duration-150 ${
+          frameReady ? 'opacity-100' : 'opacity-0 pointer-events-none'
+        }`}
       />
 
       {/* Three.js overlay */}
-      <canvas ref={overlayRef}
+      <canvas
+        ref={overlayRef}
         className="absolute inset-0 w-full h-full"
         style={{ cursor: 'default' }}
       />
@@ -395,11 +437,14 @@ export const ARLiveFeedView = ({ sessionId, onClose }) => {
 
         {frameReady && (
           <div className="flex items-center gap-1 bg-black/60 rounded-full p-1 pointer-events-auto">
-            {['move','rotate'].map((m) => (
-              <button key={m} onClick={() => setDragMode(m)}
+            {['move', 'rotate'].map((m) => (
+              <button
+                key={m}
+                onClick={() => setDragMode(m)}
                 className={`flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-medium transition-colors ${
                   dragMode === m ? 'bg-olive-600 text-white' : 'text-white/60 hover:text-white'
-                }`}>
+                }`}
+              >
                 {m === 'move' ? <Move className="w-3 h-3" /> : <RotateCw className="w-3 h-3" />}
                 {m.charAt(0).toUpperCase() + m.slice(1)}
               </button>
@@ -407,8 +452,10 @@ export const ARLiveFeedView = ({ sessionId, onClose }) => {
           </div>
         )}
 
-        <button onClick={onClose}
-          className="p-1.5 rounded-full bg-black/50 text-white hover:bg-black/80 transition-colors pointer-events-auto">
+        <button
+          onClick={onClose}
+          className="p-1.5 rounded-full bg-black/50 text-white hover:bg-black/80 transition-colors pointer-events-auto"
+        >
           <X className="w-4 h-4" />
         </button>
       </div>
@@ -418,7 +465,7 @@ export const ARLiveFeedView = ({ sessionId, onClose }) => {
           <Info className="w-3 h-3" />
           {selectedId
             ? `${dragMode === 'move' ? 'Drag to move' : 'Drag to rotate'} · tap elsewhere to deselect`
-            : `${currentDesign?.placedItems?.length || 0} pieces · tap a piece to select`}
+            : `${uniquePlacedItems.length} piece${uniquePlacedItems.length !== 1 ? 's' : ''} · tap a piece to select`}
         </div>
       )}
     </div>

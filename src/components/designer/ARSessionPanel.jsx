@@ -24,25 +24,31 @@ export const ARSessionPanel = ({ onStart, onClose }) => {
   const [mobileUrl, setMobileUrl] = useState('');
 
   useEffect(() => {
-    const { protocol, hostname, port } = window.location;
+    const { hostname, port } = window.location;
     const isLocalhost = hostname === 'localhost' || hostname === '127.0.0.1';
+    const isLanIp =
+      hostname.endsWith('.local') ||
+      /^192\.168\.\d+\.\d+$/.test(hostname) ||
+      /^10\.\d+\.\d+\.\d+$/.test(hostname) ||
+      /^172\.(1[6-9]|2\d|3[0-1])\.\d+\.\d+$/.test(hostname);
 
-    if (!isLocalhost) {
+    if (!isLocalhost && !isLanIp) {
       // On Vercel (or any public host): use the same origin.
-      // The mobile page is served at the same domain, full HTTPS — no IP needed.
       const origin = window.location.origin;
       setMobileUrl(`${origin}/ar-mobile?session=${sessionId}`);
       return;
     }
 
-    // Local dev: fetch LAN IP from backend so the phone (different device) can reach it
+    // Local dev: fetch LAN IP via same-origin Vite proxy (/api/local-ip)
     // Always use https:// — getUserMedia requires a secure context on mobile
-    const backendUrl = import.meta.env.VITE_BACKEND_URL || 'http://localhost:5000';
-    fetch(`${backendUrl}/api/local-ip`)
-      .then((r) => r.json())
+    const portStr = port ? `:${port}` : '';
+    fetch('/api/local-ip')
+      .then((r) => {
+        if (!r.ok) throw new Error('local-ip unavailable');
+        return r.json();
+      })
       .then((data) => {
         const ip = data.ip;
-        const portStr = port ? `:${port}` : '';
         if (ip && ip !== '127.0.0.1') {
           setMobileUrl(`https://${ip}${portStr}/ar-mobile?session=${sessionId}`);
         } else {
@@ -50,8 +56,6 @@ export const ARSessionPanel = ({ onStart, onClose }) => {
         }
       })
       .catch(() => {
-        // Fallback: use whatever hostname the page loaded on, force https
-        const portStr = port ? `:${port}` : '';
         setMobileUrl(`https://${hostname}${portStr}/ar-mobile?session=${sessionId}`);
       });
   }, [sessionId]);

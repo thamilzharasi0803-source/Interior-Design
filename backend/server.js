@@ -88,7 +88,7 @@ app.use((err, req, res, next) => {
 // ─── HTTP server + native WebSocket signaling ─────────────────────────────
 const httpServer = createServer(app);
 
-const wss = new WebSocketServer({ noServer: true });
+const wss = new WebSocketServer({ noServer: true, perMessageDeflate: false });
 
 // In-memory session map: sessionId → { laptop: ws | null, mobile: ws | null }
 const sessions = new Map();
@@ -100,14 +100,22 @@ wss.on('connection', (ws, req) => {
 
   if (!sessions.has(sessionId)) sessions.set(sessionId, { laptop: null, mobile: null });
   const session = sessions.get(sessionId);
+
+  // Close superseded socket for the same role cleanly
+  const prevWs = session[role];
+  if (prevWs && prevWs !== ws && prevWs.readyState <= 1) {
+    try { prevWs.close(1000, 'replaced'); } catch {}
+  }
   session[role] = ws;
 
   console.log(`[Signal] ${role} joined session ${sessionId}`);
 
-  // Notify the other peer
-  const other = role === 'laptop' ? session.mobile : session.laptop;
+  // Notify both peers if the counterpart is already connected
+  const otherRole = role === 'laptop' ? 'mobile' : 'laptop';
+  const other = session[otherRole];
   if (other && other.readyState === 1) {
-    other.send(JSON.stringify({ type: 'peer-joined', payload: { role } }));
+    other.send(JSON.stringify({ type: 'peer-joined', role, payload: { role } }));
+    ws.send(JSON.stringify({ type: 'peer-joined', role: otherRole, payload: { role: otherRole } }));
   }
 
   ws.on('message', (data, isBinary) => {
@@ -117,16 +125,21 @@ wss.on('connection', (ws, req) => {
     if (!target || target.readyState !== 1) return;
     // Relay as-is: binary (JPEG frames) or text (JSON control messages)
     target.send(data, { binary: isBinary });
-  });  ws.on('close', () => {
+  });
+
+  ws.on('close', () => {
     const sess = sessions.get(sessionId);
     if (!sess) return;
-    sess[role] = null;
-    const remaining = role === 'laptop' ? sess.mobile : sess.laptop;
-    if (remaining && remaining.readyState === 1) {
-      remaining.send(JSON.stringify({ type: 'peer-disconnected', payload: { role } }));
+    // Only clear if this socket is still the active one for this role
+    if (sess[role] === ws) {
+      sess[role] = null;
+      const remaining = role === 'laptop' ? sess.mobile : sess.laptop;
+      if (remaining && remaining.readyState === 1) {
+        remaining.send(JSON.stringify({ type: 'peer-disconnected', role, payload: { role } }));
+      }
+      console.log(`[Signal] ${role} left session ${sessionId}`);
     }
     if (!sess.laptop && !sess.mobile) sessions.delete(sessionId);
-    console.log(`[Signal] ${role} left session ${sessionId}`);
   });
 
   ws.on('error', (err) => console.error(`[Signal] error (${role}/${sessionId}):`, err.message));

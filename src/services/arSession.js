@@ -2,177 +2,319 @@
  * arSession.js  —  AR session over WebSocket (no WebRTC, no TURN server)
  *
  * Architecture:
- *   Mobile  →  captures camera frames via <canvas>.toBlob()
+ *   Mobile  →  captures camera frames smoothly via rAF/rVFC + backpressure
  *           →  sends JPEG binary frames over WebSocket to /api/signal
  *           →  server relays binary to laptop instantly
- *   Laptop  →  receives binary frames, renders them in an <img> tag
+ *   Laptop  →  receives binary frames, renders them onto a 2D canvas
  *           →  sends furniture placement JSON back to mobile
- *
- * Works on any network: WiFi, mobile data, different subnets.
- * No WebRTC. No STUN/TURN. No peer negotiation.
  */
 
-// ── Helpers ───────────────────────────────────────────────────────────────────
+function isLocalDevHost(hostname) {
+  return (
+    hostname === 'localhost' ||
+    hostname === '127.0.0.1' ||
+    hostname.endsWith('.local') ||
+    /^192\.168\.\d+\.\d+$/.test(hostname) ||
+    /^10\.\d+\.\d+\.\d+$/.test(hostname) ||
+    /^172\.(1[6-9]|2\d|3[0-1])\.\d+\.\d+$/.test(hostname)
+  );
+}
+
 function getSignalUrl(sessionId, role) {
-  const { protocol, hostname, port } = window.location;
+  const { protocol, hostname } = window.location;
   const wsProto = protocol === 'https:' ? 'wss:' : 'ws:';
-  const isLocalhost = hostname === 'localhost' || hostname === '127.0.0.1';
 
-  if (isLocalhost) {
-    const backend = import.meta.env.VITE_BACKEND_URL || 'http://localhost:5000';
-    const wsBase  = backend.replace(/^http/, 'ws');
-    return `${wsBase}/api/signal?sessionId=${sessionId}&role=${role}`;
+  // In local dev (laptop or phone on LAN), always use same-origin WebSocket via Vite proxy.
+  // This avoids mixed-content ws:// blocks on HTTPS, localhost-on-phone mistakes, and extra port issues.
+  if (import.meta.env.DEV || isLocalDevHost(hostname)) {
+    return `${wsProto}//${window.location.host}/api/signal?sessionId=${encodeURIComponent(sessionId)}&role=${encodeURIComponent(role)}`;
   }
 
-  // Production: use Render backend URL if set, otherwise fallback to known Render URL
+  // Production (e.g. Vercel + Render): use configured backend or known Render URL
   const renderBackend = import.meta.env.VITE_BACKEND_URL || 'https://interior-design-h9rh.onrender.com';
-  if (renderBackend) {
-    const wsBase = renderBackend.replace(/^http/, 'ws');
-    return `${wsBase}/api/signal?sessionId=${sessionId}&role=${role}`;
-  }
-
-  const portStr = port ? `:${port}` : '';
-  return `${wsProto}//${hostname}${portStr}/api/signal?sessionId=${sessionId}&role=${role}`;
+  const wsBase = renderBackend.replace(/^http/, 'ws');
+  return `${wsBase}/api/signal?sessionId=${encodeURIComponent(sessionId)}&role=${encodeURIComponent(role)}`;
 }
 
 function throttle(fn, ms) {
   let last = 0;
   return (...args) => {
-    const now = Date.now();
-    if (now - last >= ms) { last = now; fn(...args); }
+    const now = performance.now();
+    if (now - last >= ms) {
+      last = now;
+      fn(...args);
+    }
   };
 }
 
-// ── Factory ───────────────────────────────────────────────────────────────────
 /**
  * @param {'laptop'|'mobile'} role
- * @param {string}            sessionId
- * @param {(dataUrl:string)=>void|null}              onFrame      — laptop: called with each JPEG data URL
- * @param {(data:{placedItems,roomDimensions})=>void|null} onPlacement — mobile: furniture sync from laptop
- * @param {(data:{instanceId,pos3D})=>void|null}     onDrag       — both: live drag sync
+ * @param {string} sessionId
+ * @param {(blob: Blob) => void | null} onFrame
+ * @param {(data: { placedItems, roomDimensions }) => void | null} onPlacement
+ * @param {(data: { instanceId, pos3D, final?: boolean }) => void | null} onDrag
+ * @param {(connected: boolean, peerRole?: string) => void | null} onPeerChange
  */
-export function createARSession(role, sessionId, onFrame, onPlacement, onDrag = null) {
-  let ws           = null;
-  let localStream  = null;
-  let captureTimer = null;   // interval for frame capture on mobile
-  let captureCanvas = null;  // hidden canvas for frame extraction
-  let captureCtx    = null;
+export function createARSession(
+  role,
+  sessionId,
+  onFrame,
+  onPlacement,
+  onDrag = null,
+  onPeerChange = null,
+) {
+  let ws = null;
+  let localStream = null;
+  let videoEl = null;
+  let rafId = null;
+  let rvfcId = null;
+  let closed = false;
 
-  // ── WebSocket send helpers ────────────────────────────────────────────────
   const sendJSON = (obj) => {
-    if (ws?.readyState === WebSocket.OPEN) ws.send(JSON.stringify(obj));
+    if (ws?.readyState === WebSocket.OPEN) {
+      ws.send(JSON.stringify(obj));
+    }
   };
 
   const sendBinary = (blob) => {
-    if (ws?.readyState === WebSocket.OPEN) ws.send(blob);
+    if (ws?.readyState === WebSocket.OPEN) {
+      ws.send(blob);
+    }
   };
 
-  // ── Incoming message handler ──────────────────────────────────────────────
   const handleMessage = (event) => {
-    // Binary → JPEG frame (laptop side only)
     if (event.data instanceof Blob) {
       if (role === 'laptop' && onFrame) {
-        // Pass the raw Blob directly — no blob URL needed
         onFrame(event.data);
       }
       return;
     }
 
-    // JSON control message
     try {
       const msg = JSON.parse(event.data);
+      const peerRole = msg.role || msg.payload?.role;
       if (msg.type === 'peer-joined') {
-        console.log(`[AR Session] Peer joined: ${msg.role}`);
-      }
-      if (msg.type === 'peer-disconnected') {
-        console.log(`[AR Session] Peer disconnected: ${msg.role}`);
-      }
-      if (msg.type === 'ar-placement' && onPlacement) {
+        onPeerChange?.(true, peerRole);
+      } else if (msg.type === 'peer-disconnected') {
+        onPeerChange?.(false, peerRole);
+      } else if (msg.type === 'ar-placement' && onPlacement) {
         onPlacement(msg);
-      }
-      if (msg.type === 'ar-drag' && onDrag) {
+      } else if (msg.type === 'ar-drag' && onDrag) {
         onDrag(msg);
       }
     } catch (_) {}
   };
 
-  // ── connect ───────────────────────────────────────────────────────────────
   const connect = () => new Promise((resolve, reject) => {
     const url = getSignalUrl(sessionId, role);
-    console.log(`[AR Session] Connecting as ${role} → ${url}`);
-    ws = new WebSocket(url);
+    let settled = false;
+
+    try {
+      ws = new WebSocket(url);
+    } catch (err) {
+      reject(new Error(err?.message || 'Could not initialize AR connection.'));
+      return;
+    }
+
     ws.binaryType = 'blob';
 
-    ws.onopen    = () => { console.log(`[AR Session] WS open (${role})`); resolve(ws); };
+    const timeout = setTimeout(() => {
+      if (!settled) {
+        settled = true;
+        try { ws?.close(); } catch (_) {}
+        reject(new Error('AR server connection timed out. Check that laptop and phone are on the same Wi-Fi.'));
+      }
+    }, 10000);
+
+    ws.onopen = () => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timeout);
+      resolve(ws);
+    };
+
     ws.onmessage = handleMessage;
-    ws.onerror   = (e) => { console.error('[AR Session] WS error', e); reject(e); };
-    ws.onclose   = ()  => console.log('[AR Session] WS closed');
+
+    ws.onerror = () => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timeout);
+      reject(new Error('Could not connect to AR session server. Ensure HTTPS is accepted and both devices share Wi-Fi.'));
+    };
+
+    ws.onclose = () => {
+      clearTimeout(timeout);
+      if (!settled) {
+        settled = true;
+        reject(new Error('AR session connection closed before opening.'));
+      }
+    };
   });
 
-  // ── startCamera (mobile) ──────────────────────────────────────────────────
   const startCamera = async () => {
     if (role !== 'mobile') throw new Error('startCamera() is mobile-only');
 
-    localStream = await navigator.mediaDevices.getUserMedia({
-      video: {
-        facingMode: 'environment',
-        width:  { ideal: 480 },
-        height: { ideal: 360 },
-        frameRate: { ideal: 10, max: 15 },
-      },
-      audio: false,
-    });
+    if (!navigator.mediaDevices || typeof navigator.mediaDevices.getUserMedia !== 'function') {
+      throw new Error('Camera API unavailable. Please open this page over HTTPS and grant camera permission.');
+    }
 
-    // Hidden video element to draw frames from
-    const video = document.createElement('video');
-    video.srcObject = localStream;
-    video.playsInline = true;
-    video.muted = true;
-    await video.play();
+    // Request smooth 30fps+ stream for local phone preview and crisp AR frames
+    try {
+      localStream = await navigator.mediaDevices.getUserMedia({
+        video: {
+          facingMode: { ideal: 'environment' },
+          width: { ideal: 1280 },
+          height: { ideal: 720 },
+          frameRate: { ideal: 30, max: 60 },
+        },
+        audio: false,
+      });
+    } catch (primaryErr) {
+      // Fallback to basic rear/any camera constraints if device rejects ideal resolution/fps
+      if (primaryErr?.name === 'OverconstrainedError' || primaryErr?.name === 'ConstraintNotSatisfiedError') {
+        localStream = await navigator.mediaDevices.getUserMedia({
+          video: { facingMode: 'environment' },
+          audio: false,
+        });
+      } else {
+        throw primaryErr;
+      }
+    }
 
-    // Canvas to extract JPEG frames
-    captureCanvas = document.createElement('canvas');
-    captureCanvas.width  = 480;
-    captureCanvas.height = 360;
-    captureCtx = captureCanvas.getContext('2d');
+    // Hidden video element used strictly to sample frames onto capture canvas
+    videoEl = document.createElement('video');
+    videoEl.srcObject = localStream;
+    videoEl.playsInline = true;
+    videoEl.muted = true;
+    await videoEl.play();
 
-    // Send a JPEG frame ~8 fps — steady on Render free tier WebSocket
-    const FPS = 8;
-    let sending = false; // backpressure: don't send until previous frame is delivered
-    captureTimer = setInterval(() => {
-      if (ws?.readyState !== WebSocket.OPEN) return;
-      if (sending) return; // skip frame if still sending previous
-      sending = true;
-      captureCtx.drawImage(video, 0, 0, 480, 360);
-      captureCanvas.toBlob((blob) => {
-        if (blob) sendBinary(blob);
-        sending = false;
-      }, 'image/jpeg', 0.4); // 0.4 quality — fast transfer, still readable
-    }, 1000 / FPS);
+    const MAX_DIM = 560;
+    const MIN_FRAME_INTERVAL_MS = 33; // ~30 fps cap
+    const MAX_BUFFERED_BYTES = 64 * 1024; // 64 KB backpressure prevents latency buildup
+
+    let canvas = null;
+    let ctx = null;
+    let useOffscreen = false;
+    let lastW = 0;
+    let lastH = 0;
+    let encoding = false;
+    let lastSentAt = 0;
+
+    const ensureCanvas = (w, h) => {
+      if (canvas && lastW === w && lastH === h) return;
+      lastW = w;
+      lastH = h;
+      if (typeof OffscreenCanvas !== 'undefined') {
+        canvas = new OffscreenCanvas(w, h);
+        ctx = canvas.getContext('2d', { alpha: false, desynchronized: true });
+        useOffscreen = typeof canvas.convertToBlob === 'function';
+      } else {
+        canvas = document.createElement('canvas');
+        canvas.width = w;
+        canvas.height = h;
+        ctx = canvas.getContext('2d', { alpha: false, desynchronized: true });
+        useOffscreen = false;
+      }
+    };
+
+    const captureFrame = () => {
+      if (closed) return;
+      if (
+        !ws ||
+        ws.readyState !== WebSocket.OPEN ||
+        encoding ||
+        ws.bufferedAmount > MAX_BUFFERED_BYTES ||
+        videoEl.readyState < 2 ||
+        videoEl.videoWidth === 0
+      ) {
+        return;
+      }
+
+      const now = performance.now();
+      if (now - lastSentAt < MIN_FRAME_INTERVAL_MS) return;
+
+      const vw = videoEl.videoWidth;
+      const vh = videoEl.videoHeight;
+      const scale = Math.min(1, MAX_DIM / Math.max(vw, vh));
+      const tw = Math.max(2, Math.round((vw * scale) / 2) * 2);
+      const th = Math.max(2, Math.round((vh * scale) / 2) * 2);
+
+      ensureCanvas(tw, th);
+      encoding = true;
+      lastSentAt = now;
+      ctx.drawImage(videoEl, 0, 0, tw, th);
+
+      if (useOffscreen) {
+        canvas
+          .convertToBlob({ type: 'image/jpeg', quality: 0.55 })
+          .then((blob) => {
+            if (!closed && blob) sendBinary(blob);
+          })
+          .catch(() => {})
+          .finally(() => {
+            encoding = false;
+          });
+      } else {
+        canvas.toBlob(
+          (blob) => {
+            if (!closed && blob) sendBinary(blob);
+            encoding = false;
+          },
+          'image/jpeg',
+          0.55,
+        );
+      }
+    };
+
+    if (typeof videoEl.requestVideoFrameCallback === 'function') {
+      const onVideoFrame = () => {
+        if (closed) return;
+        captureFrame();
+        rvfcId = videoEl.requestVideoFrameCallback(onVideoFrame);
+      };
+      rvfcId = videoEl.requestVideoFrameCallback(onVideoFrame);
+    } else {
+      const loop = () => {
+        if (closed) return;
+        captureFrame();
+        rafId = requestAnimationFrame(loop);
+      };
+      rafId = requestAnimationFrame(loop);
+    }
 
     return localStream;
   };
 
-  // ── sendPlacement (laptop → mobile) ──────────────────────────────────────
   const sendPlacement = (placedItems, roomDimensions) => {
     sendJSON({ type: 'ar-placement', placedItems, roomDimensions });
   };
 
-  // ── sendDrag — throttled 30fps ────────────────────────────────────────────
   const sendDrag = throttle((instanceId, pos3D) => {
-    sendJSON({ type: 'ar-drag', instanceId, pos3D });
-  }, 33);
+    sendJSON({ type: 'ar-drag', instanceId, pos3D, final: false });
+  }, 16);
 
-  // ── close ─────────────────────────────────────────────────────────────────
+  const sendDragEnd = (instanceId, pos3D) => {
+    sendJSON({ type: 'ar-drag', instanceId, pos3D, final: true });
+  };
+
   const close = () => {
-    clearInterval(captureTimer);
+    closed = true;
+    if (rafId !== null) cancelAnimationFrame(rafId);
+    if (rvfcId !== null && videoEl?.cancelVideoFrameCallback) {
+      try { videoEl.cancelVideoFrameCallback(rvfcId); } catch (_) {}
+    }
+    if (videoEl) {
+      try { videoEl.pause(); } catch (_) {}
+      videoEl.srcObject = null;
+      videoEl = null;
+    }
     localStream?.getTracks().forEach((t) => t.stop());
+    localStream = null;
     ws?.close();
     ws = null;
   };
 
-  // Keep old WebRTC stubs so callers that call sendOffer() don't crash
   const sendOffer = () => {};
 
-  return { connect, startCamera, sendOffer, sendPlacement, sendDrag, close };
+  return { connect, startCamera, sendOffer, sendPlacement, sendDrag, sendDragEnd, close };
 }
