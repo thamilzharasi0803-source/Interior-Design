@@ -72,7 +72,7 @@ export function createARSession(role, sessionId, onFrame, onPlacement, onDrag = 
     // Binary → JPEG frame (laptop side only)
     if (event.data instanceof Blob) {
       if (role === 'laptop' && onFrame) {
-        // Pass the raw Blob directly — no blob URL needed
+        // Pass raw Blob — receiver uses createImageBitmap directly, no URL needed
         onFrame(event.data);
       }
       return;

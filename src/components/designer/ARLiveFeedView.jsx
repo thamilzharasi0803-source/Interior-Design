@@ -72,8 +72,7 @@ export const ARLiveFeedView = ({ sessionId, onClose }) => {
   const { displayDesign, updateItems, beginDesignTransaction } = useDesign();
   const currentDesign = displayDesign;
 
-  const feedCanvasRef = useRef(null); // 2D canvas that draws incoming JPEG frames
-  const overlayRef  = useRef(null);   // Three.js canvas
+  const feedCanvasRef = useRef(null); // 2D canvas that draws JPEG frames — never flickers
   const overlayRef  = useRef(null);   // Three.js canvas
   const containerRef = useRef(null);
   const sceneRef    = useRef(null);
@@ -314,14 +313,14 @@ export const ARLiveFeedView = ({ sessionId, onClose }) => {
   useEffect(() => {
     const cleanup = initThree();
 
-    // Draw incoming JPEG blobs directly onto a 2D canvas — no img tag, no flicker
+    // Draw blob directly onto canvas via createImageBitmap — atomic, zero flicker
     const onFrame = (blob) => {
       const canvas = feedCanvasRef.current;
       if (!canvas) return;
       createImageBitmap(blob).then((bitmap) => {
         const ctx = canvas.getContext('2d');
-        canvas.width  = bitmap.width;
-        canvas.height = bitmap.height;
+        if (canvas.width !== bitmap.width)  canvas.width  = bitmap.width;
+        if (canvas.height !== bitmap.height) canvas.height = bitmap.height;
         ctx.drawImage(bitmap, 0, 0);
         bitmap.close();
         if (!frameReady) setFrameReady(true);
@@ -358,10 +357,10 @@ export const ARLiveFeedView = ({ sessionId, onClose }) => {
   return (
     <div ref={containerRef} className="relative w-full h-full bg-black overflow-hidden rounded-xl flex items-center justify-center">
 
-      {/* Mobile camera feed — drawn directly onto canvas, no img flicker */}
+      {/* Mobile camera feed — painted directly onto canvas, never flickers */}
       <canvas ref={feedCanvasRef}
-        className="absolute inset-0 w-full h-full object-cover"
-        style={{ display: frameReady ? 'block' : 'none' }}
+        className="absolute inset-0 w-full h-full"
+        style={{ display: frameReady ? 'block' : 'none', objectFit: 'cover' }}
       />
 
       {/* Three.js overlay */}
