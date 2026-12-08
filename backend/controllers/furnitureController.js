@@ -104,6 +104,8 @@ export const getAllFurniture = async (req, res) => {
     res.status(500).json({
       success: false,
       message: 'Internal server error fetching furniture catalogue.',
+      code: error.code,
+      detail: error.message,
     });
   }
 };
