@@ -158,8 +158,19 @@ export const isModelAssetUrl = (value) => {
   return /^(?:https?:\/\/|\/|\.\.?\/)/i.test(url) && /\.(?:glb|gltf)(?:$|[?#])/i.test(url);
 };
 
+// Manifest paths are root-relative, so prefix the deployment base path
+// (GitHub Pages project sites live under /<repo>/, Vercel at /).
+const BASE_URL = (import.meta.env && import.meta.env.BASE_URL) || '/';
+
+const withBase = (path) => {
+  if (typeof path !== 'string') return path;
+  if (/^(?:https?:\/\/|data:)/i.test(path)) return path;
+  if (!path.startsWith('/')) return path;
+  return `${BASE_URL.replace(/\/$/, '')}${path}`;
+};
+
 export const getModelAssetUrl = (furniture) => {
   const manifestPath = MODEL_MANIFEST[furniture?.id || furniture?.furnitureId]?.assetPath;
-  if (isModelAssetUrl(manifestPath)) return manifestPath;
-  return isModelAssetUrl(furniture?.modelUrl) ? furniture.modelUrl.trim() : null;
+  if (isModelAssetUrl(manifestPath)) return withBase(manifestPath);
+  return isModelAssetUrl(furniture?.modelUrl) ? withBase(furniture.modelUrl.trim()) : null;
 };

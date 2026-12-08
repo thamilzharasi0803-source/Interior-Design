@@ -14,8 +14,11 @@ const devPlugins = async () => {
 export default defineConfig(async ({ mode }) => {
   const env = loadEnv(mode, process.cwd(), '');
   const backendTarget = env.VITE_BACKEND_URL || 'http://127.0.0.1:5000';
+  // GitHub Pages serves project sites from /<repo>/; Vercel serves from the domain root.
+  const base = env.VITE_BASE_PATH || '/';
 
   return {
+    base,
     plugins: [
       react(),
       ...(await devPlugins()),

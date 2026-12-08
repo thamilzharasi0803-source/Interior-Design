@@ -33,9 +33,10 @@ export const ARSessionPanel = ({ onStart, onClose }) => {
       /^172\.(1[6-9]|2\d|3[0-1])\.\d+\.\d+$/.test(hostname);
 
     if (!isLocalhost && !isLanIp) {
-      // On Vercel (or any public host): use the same origin.
-      const origin = window.location.origin;
-      setMobileUrl(`${origin}/ar-mobile?session=${sessionId}`);
+      // On a public host: use the same origin plus the deployment base path
+      // (GitHub Pages project sites live under /<repo>/).
+      const base = import.meta.env.BASE_URL.replace(/\/$/, '');
+      setMobileUrl(`${window.location.origin}${base}/ar-mobile?session=${sessionId}`);
       return;
     }
 

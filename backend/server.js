@@ -19,10 +19,15 @@ const configuredOrigins = (process.env.CORS_ORIGIN || '*')
   .map((origin) => origin.trim())
   .filter(Boolean);
 
-// Always allow the production Vercel frontend
-const VERCEL_ORIGIN = 'https://interior-design-g75t5earb-tamilarasi1.vercel.app';
-if (!configuredOrigins.includes(VERCEL_ORIGIN) && configuredOrigins[0] !== '*') {
-  configuredOrigins.push(VERCEL_ORIGIN);
+// Always allow known production frontends (Vercel + GitHub Pages)
+const PRODUCTION_ORIGINS = [
+  'https://interior-design-xi-flame.vercel.app',
+  'https://thamilzharasi0803-source.github.io',
+];
+if (configuredOrigins[0] !== '*') {
+  for (const origin of PRODUCTION_ORIGINS) {
+    if (!configuredOrigins.includes(origin)) configuredOrigins.push(origin);
+  }
 }
 const corsOptions = {
   origin: configuredOrigins.length === 1 && configuredOrigins[0] === '*'
