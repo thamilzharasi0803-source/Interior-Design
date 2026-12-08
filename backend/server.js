@@ -20,7 +20,7 @@ const configuredOrigins = (process.env.CORS_ORIGIN || '*')
   .filter(Boolean);
 
 // Always allow the production Vercel frontend
-const VERCEL_ORIGIN = 'https://interior-design-g75t5earb-tamilarasi1.vercel.app';
+const VERCEL_ORIGIN = 'https://interior-design-xi-flame.vercel.app';
 if (!configuredOrigins.includes(VERCEL_ORIGIN) && configuredOrigins[0] !== '*') {
   configuredOrigins.push(VERCEL_ORIGIN);
 }
